@@ -92,8 +92,8 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             unclamp_ceiling_w: DEFAULT_UNCLAMP_CEILING_WATTS,
-            debounce_ms: 200,
-            fn_k_keycode: "KEY_PROG4".to_string(),
+            debounce_ms: 150,
+            fn_k_keycode: "KEY_PERFORMANCE".to_string(),
             enable_pollpri: true,
             driver_name: "bitland-mifs-wmi".to_string(),
         }
@@ -252,9 +252,11 @@ impl Default for Config {
                 product_contains: Some("Redmi Book Pro 16 2024".to_string()),
                 board_contains: Some("TM2309".to_string()),
                 unclamp_ceiling_w: Some(70),
-                debounce_ms: Some(200),
-                fn_k_keycode: Some("KEY_PROG4".to_string()),
-                note: Some("Xiaomi Redmi Book Pro 16 2024 (Meteor Lake-H, USB-C only)".to_string()),
+                debounce_ms: Some(150),
+                fn_k_keycode: Some("KEY_PERFORMANCE".to_string()),
+                note: Some(
+                    "Xiaomi Redmi Book Pro 16 2024 (Meteor Lake-H, USB-C only; Fn+K via Redmibook WMI KEY_PERFORMANCE)".to_string(),
+                ),
             }],
             explicit_general: ExplicitGeneral::default(),
         }
@@ -392,8 +394,8 @@ mod tests {
         let cfg = Config::default();
         assert!(cfg.validate().is_ok());
         assert_eq!(cfg.general.unclamp_ceiling_w, 70);
-        assert_eq!(cfg.general.debounce_ms, 200);
-        assert_eq!(cfg.general.fn_k_keycode, "KEY_PROG4");
+        assert_eq!(cfg.general.debounce_ms, 150);
+        assert_eq!(cfg.general.fn_k_keycode, "KEY_PERFORMANCE");
         assert_eq!(
             cfg.rule_for(PowerSource::Ac, Profile::Performance),
             LimitRule::FollowMmio
@@ -472,8 +474,8 @@ fn_k_keycode = "KEY_PROG2"
 
         let unmatched = cfg.apply_dmi_quirks("Other Laptop", "OTHER");
         assert_eq!(unmatched.general.unclamp_ceiling_w, 70);
-        assert_eq!(unmatched.general.debounce_ms, 200);
-        assert_eq!(unmatched.general.fn_k_keycode, "KEY_PROG4");
+        assert_eq!(unmatched.general.debounce_ms, 150);
+        assert_eq!(unmatched.general.fn_k_keycode, "KEY_PERFORMANCE");
     }
 
     #[test]
@@ -481,7 +483,8 @@ fn_k_keycode = "KEY_PROG2"
         let shipped = include_str!("../../../data/config.toml");
         let cfg = Config::parse_toml(shipped).unwrap();
         assert_eq!(cfg.general.unclamp_ceiling_w, 70);
-        assert_eq!(cfg.general.fn_k_keycode, "KEY_PROG4");
+        assert_eq!(cfg.general.debounce_ms, 150);
+        assert_eq!(cfg.general.fn_k_keycode, "KEY_PERFORMANCE");
         assert_eq!(cfg.quirks.len(), 1);
     }
 

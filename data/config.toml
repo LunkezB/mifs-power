@@ -8,8 +8,8 @@
 
 [general]
 unclamp_ceiling_w = 70
-debounce_ms = 200
-fn_k_keycode = "KEY_PROG4"
+debounce_ms = 150
+fn_k_keycode = "KEY_PERFORMANCE"
 enable_pollpri = true
 driver_name = "bitland-mifs-wmi"
 
@@ -29,6 +29,6 @@ performance = 35
 product_contains = "Redmi Book Pro 16 2024"
 board_contains = "TM2309"
 unclamp_ceiling_w = 70
-debounce_ms = 200
-fn_k_keycode = "KEY_PROG4"
-note = "Xiaomi Redmi Book Pro 16 2024 (Intel Core Ultra 125H, USB-C only)"
+debounce_ms = 150
+fn_k_keycode = "KEY_PERFORMANCE"
+note = "Xiaomi Redmi Book Pro 16 2024 (Intel Core Ultra 125H, USB-C only; Fn+K via Redmibook WMI KEY_PERFORMANCE)"

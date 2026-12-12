@@ -281,10 +281,10 @@ async fn run_doctor() {
         "/usr/lib/udev/hwdb.d/90-mifs-power-fnk.hwdb",
     ];
     if let Some(found) = hwdb_paths.iter().find(|p| Path::new(p).exists()) {
-        println!("[ OK ] Fn+K hwdb rule:   {found} installed");
+        println!("[ OK ] Fn key hwdb rule: {found} installed");
     } else {
         println!(
-            "[WARN] Fn+K hwdb rule:   90-mifs-power-fnk.hwdb not found in /etc/udev/hwdb.d or /usr/lib/udev/hwdb.d (Fn+K will log atkbd Unknown key 0xf8)"
+            "[WARN] Fn key hwdb rule: 90-mifs-power-fnk.hwdb not found in /etc/udev/hwdb.d or /usr/lib/udev/hwdb.d (bare Fn will log atkbd Unknown key 0xf8)"
         );
     }
 

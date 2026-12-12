@@ -161,30 +161,24 @@ Exact behavior verified directly from `/lib/modules/7.3.8-300.fc45.x86_64/kernel
 
 ---
 
-## 6. `Fn + K` Scancode, DMI & Keycode Selection (Proven Facts)
+## 6. `Fn` Modifier vs `Fn + K` Input Events (Verified Live!)
 
 - **DMI modalias:**
   ```
   dmi:bvnXIAOMI:bvrRMAMT6B0P0A0A:bd06/04/2024:br1.10:efr1.10:svnXIAOMI:pnRedmiBookPro162024:pvr:rvnXIAOMI:rnTM2309:rvrV24C1:cvnXIAOMI:ct10:cvr:skuTM2309-54230:pfaMiLaptop:
   ```
-- **Input device:** `input3` (`/dev/input/event3`), name `"AT Translated Set 2 keyboard"`, phys `isa0060/serio0/input0`.
-- **Kernel log on `Fn + K`:**
-  ```
-  atkbd serio0: Unknown key pressed (translated set 2, code 0xf8 on isa0060/serio0).
-  atkbd serio0: Use 'setkeycodes e078 <keycode>' to make it known.
-  atkbd serio0: Unknown key released (translated set 2, code 0xf8 on isa0060/serio0).
-  ```
-  Both press and release events are emitted (no `!` force-release prefix needed).
-- **CRITICAL CORRECTION to `udev hwdb` scancode:**
-  - `setkeycodes` uses AT-style `e078`, which `atkbd` translates to `0x80 | 0x78 = 0xf8`.
-  - `udev` `hwdb` (`60-keyboard.hwdb` / `systemd-udevd` keyboard builtin) calls `EVIOCSKEYCODE` directly with the kernel `atkbd` scancode — so the rule **MUST use `KEYBOARD_KEY_f8=...`**, NOT `KEYBOARD_KEY_e078=...`!
-- **Keycode selection for KDE Plasma Wayland (verified against `/usr/share/X11/xkb/symbols/inet` & `kglobalshortcutsrc`):**
-  - `f20` (`KEY_F20`) → mapped to `XF86AudioMicMute` (**REJECT** — toggles microphone mute!).
-  - `f21`–`f23` → mapped to Touchpad / Assistant (**REJECT**).
-  - `f24` (`KEY_F24`) → has `Ctrl+Super+F24 -> XF86TouchpadToggle` level2.
-  - `prog4` (`KEY_PROG4`, code `203`, XKB `XF86Launch4`) → **completely unbound** in XKB, KDE Plasma, KWin, and PowerDevil. Cleanest choice (also configurable in `config.toml`, default `KEY_PROG4`).
-- **Proposed `data/90-mifs-power-fnk.hwdb`:**
+- **Bare `Fn` modifier (`input3` / `AT Translated Set 2 keyboard`):**
+  - Emits AT translated set 2 scancode `0xf8` (`setkeycodes e078`) on **every** `Fn` press/release (including `Fn + Volume`, `Fn + Brightness`, etc.).
+  - Mapping `KEYBOARD_KEY_f8=fn` in `data/90-mifs-power-fnk.hwdb` silences `atkbd Unknown key pressed (code 0xf8)` in `dmesg` without interfering with KDE Plasma or triggering profile updates.
+- **Actual `Fn + K` performance toggle (`Redmibook WMI keys` / `redmi_wmi`):**
+  - Emits **`KEY_PERFORMANCE` (`0x2bd` / `701`)** on **every** `Fn + K` press (including rapid repeated `K` taps while holding `Fn`!), with WMI scancodes:
+    - `0x00021601` (`136705`) → `low-power`
+    - `0x00011601` (`71169`) → `balanced-performance`
+    - `0x00031601` (`202241`) → `performance`
+  - `/sys/class/platform-profile/platform-profile-0/profile` is already updated synchronously by the time `KEY_PERFORMANCE` arrives.
+  - Therefore `mifs-powerd` listens strictly to `KEY_PERFORMANCE` (`fn_k_keycode = "KEY_PERFORMANCE"`, `debounce_ms = 150`) on devices advertising `KEY_PERFORMANCE` (`Redmibook WMI keys`).
+- **Shipped `data/90-mifs-power-fnk.hwdb`:**
   ```hwdb
   evdev:atkbd:dmi:bvn*:bvr*:bd*:svnXIAOMI:pnRedmiBookPro162024:*
-   KEYBOARD_KEY_f8=prog4
+   KEYBOARD_KEY_f8=fn
   ```

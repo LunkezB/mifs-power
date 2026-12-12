@@ -19,9 +19,10 @@ On `bitland-mifs-wmi` laptops like the **Xiaomi Redmi Book Pro 16 2024**:
    (`25 W` in `low-power`, `49 W` in `balanced-performance`, `55–70 W` in `performance`), **but**
    `intel-rapl:0` (MSR PL1) remains stuck at its default **`28 W`** (`constraint_0_max_power_uw = 28000000`)
    and resets on reboot — silently throttling the CPU to 28 W even in `performance` mode!
-2. `Fn + K` also emits an unmapped PS/2 scancode (`atkbd serio0: Unknown key pressed, code 0xf8` /
-   `setkeycodes e078`), so desktop environments (KDE Plasma Wayland, GNOME, Hyprland, Sway) display
-   no OSD feedback.
+2. Pressing **`Fn + K`** emits `KEY_PERFORMANCE` (`0x2bd`) via `Redmibook WMI keys`, which desktop
+   environments (KDE Plasma Wayland, GNOME, Hyprland, Sway) do not turn into an OSD popup (and
+   the bare `Fn` modifier emits an unmapped PS/2 scancode `atkbd 0xf8`, which `90-mifs-power-fnk.hwdb`
+   cleanly maps to `KEY_FN`).
 3. Unclamping MSR PL1 while on battery can let the EC pull up to `70 W` (`>90 W` total battery
    draw), so separate AC vs. Battery policies are essential.
 
@@ -123,8 +124,8 @@ An RPM spec is provided at [`packaging/fedora/mifs-power.spec`](packaging/fedora
 ```toml
 [general]
 unclamp_ceiling_w = 70   # Ceiling for follow_mmio unclamping (safe bounds: 10..=80 W)
-debounce_ms = 200        # Settle window for EC to update MMIO PL1 after Fn+K
-fn_k_keycode = "KEY_PROG4"
+debounce_ms = 150        # Coalesce rapid Fn+K taps & let EC settle MMIO PL1
+fn_k_keycode = "KEY_PERFORMANCE"
 enable_pollpri = true
 driver_name = "bitland-mifs-wmi"
 

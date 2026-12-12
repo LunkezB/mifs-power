@@ -1,9 +1,13 @@
-# Map Fn+K performance profile key (AT translated set 2 scancode 0xf8 / setkeycodes e078)
-# to KEY_PROG4 (unbound in KDE Plasma Wayland, KWin, and XKB) on Xiaomi Redmi Book Pro 16 2024.
+# Map the bare Fn modifier key (AT translated set 2 scancode 0xf8 / setkeycodes e078)
+# to standard KEY_FN on Xiaomi Redmi Book Pro 16 2024 to silence `atkbd Unknown key 0xf8`
+# kernel log spam.
+#
+# Note: The actual Fn+K performance-profile toggle is delivered separately as
+# KEY_PERFORMANCE (0x2bd / 701) by the `Redmibook WMI keys` input device (`redmi_wmi`).
 #
 # Install to /etc/udev/hwdb.d/90-mifs-power-fnk.hwdb, then run:
 #   sudo systemd-hwdb update
 #   sudo udevadm trigger /dev/input/event*
 
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnXIAOMI:pnRedmiBookPro162024:*
- KEYBOARD_KEY_f8=prog4
+ KEYBOARD_KEY_f8=fn

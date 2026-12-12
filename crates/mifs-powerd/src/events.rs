@@ -104,16 +104,9 @@ pub fn spawn_evdev_watchers(target_key: Key, tx: mpsc::Sender<DaemonEvent>) -> u
 }
 
 fn device_matches_fnk(device: &Device, target_key: Key) -> bool {
-    let Some(keys) = device.supported_keys() else {
-        return false;
-    };
-    if keys.contains(target_key) {
-        return true;
-    }
-    // Also attach to the AT keyboard if hwdb hasn't been reloaded yet and it has standard keys.
     device
-        .name()
-        .is_some_and(|n| n.eq_ignore_ascii_case("AT Translated Set 2 keyboard"))
+        .supported_keys()
+        .is_some_and(|keys| keys.contains(target_key))
 }
 
 /// Spawns a zero-polling kernel-blocking `udev` monitor thread for `power_supply` uevents.
@@ -307,6 +300,9 @@ mod tests {
 
     #[test]
     fn keycode_parser_handles_variants() {
+        assert_eq!(parse_keycode("KEY_PERFORMANCE"), Some(Key::new(0x2bd)));
+        assert_eq!(parse_keycode("performance"), Some(Key::new(0x2bd)));
+        assert_eq!(parse_keycode("701"), Some(Key::new(0x2bd)));
         assert_eq!(parse_keycode("KEY_PROG4"), Some(Key::KEY_PROG4));
         assert_eq!(parse_keycode("prog4"), Some(Key::KEY_PROG4));
         assert_eq!(parse_keycode("KEY_F24"), Some(Key::KEY_F24));
