@@ -21,6 +21,7 @@ trait MifsDaemon {
     fn cycle_profile(&self) -> zbus::Result<DaemonStatus>;
     fn set_power_cap(&self, watts: u32) -> zbus::Result<DaemonStatus>;
     fn set_fan_boost(&self, enabled: bool) -> zbus::Result<DaemonStatus>;
+    fn set_igpu_gaming(&self, enabled: bool) -> zbus::Result<DaemonStatus>;
 }
 
 #[derive(Debug, Parser)]
@@ -54,6 +55,12 @@ enum Commands {
     },
     /// Toggle WMI max fan speed boost.
     FanBoost {
+        #[arg(value_enum)]
+        state: ToggleState,
+    },
+    /// Toggle iGPU Gaming Mode (cap CPU boost to shift shared TDP to Intel Arc iGPU).
+    #[command(alias = "igpu-gaming")]
+    Gaming {
         #[arg(value_enum)]
         state: ToggleState,
     },
@@ -122,6 +129,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             let proxy = connect_proxy().await?;
             let status = proxy
                 .set_fan_boost(enabled)
+                .await
+                .map_err(format_dbus_err)?;
+            print_status(&status, false)?;
+            Ok(())
+        }
+        Commands::Gaming { state } => {
+            let enabled = matches!(state, ToggleState::On);
+            let proxy = connect_proxy().await?;
+            let status = proxy
+                .set_igpu_gaming(enabled)
                 .await
                 .map_err(format_dbus_err)?;
             print_status(&status, false)?;
@@ -203,6 +220,10 @@ fn print_status(status: &DaemonStatus, json: bool) -> Result<(), String> {
         status.effective_pl1_watts, status.msr_pl1_watts, status.mmio_pl1_watts
     );
     println!("Limit Mode:     {limit_mode}");
+    println!(
+        "iGPU Gaming:    {}",
+        if status.igpu_gaming { "on" } else { "off" }
+    );
     println!("Fan Boost:      {fan_boost}");
     println!("CPU Temp:       {temp}");
     println!("Driver:         {}", status.driver_name);
@@ -268,7 +289,7 @@ async fn run_doctor() {
         }
     }
 
-    // 4b. Intel P-State Turbo Boost check
+    // 4b. Intel P-State Turbo Boost, max_perf_pct & hwp_dynamic_boost check
     if let Some(no_turbo) = read_trim("/sys/devices/system/cpu/intel_pstate/no_turbo") {
         if no_turbo == "1" {
             println!(
@@ -277,6 +298,15 @@ async fn run_doctor() {
         } else {
             println!("[ OK ] CPU Turbo Boost:  enabled (intel_pstate/no_turbo={no_turbo})");
         }
+    }
+    if let Some(max_perf) = read_trim("/sys/devices/system/cpu/intel_pstate/max_perf_pct") {
+        let min_perf = read_trim("/sys/devices/system/cpu/intel_pstate/min_perf_pct")
+            .unwrap_or_else(|| "N/A".into());
+        let hwp_boost = read_trim("/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost")
+            .unwrap_or_else(|| "N/A".into());
+        println!(
+            "[INFO] Intel P-State:    min_perf_pct={min_perf}%, max_perf_pct={max_perf}%, hwp_dynamic_boost={hwp_boost}"
+        );
     }
 
     // 5. Config & udev hwdb

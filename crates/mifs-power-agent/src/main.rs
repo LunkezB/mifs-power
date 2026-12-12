@@ -345,6 +345,7 @@ async fn handle_tray_action(
         }
         TrayAction::SetPowerCap(watts) => daemon_proxy.call("SetPowerCap", &(watts,)).await,
         TrayAction::SetFanBoost(enabled) => daemon_proxy.call("SetFanBoost", &(enabled,)).await,
+        TrayAction::SetIgpuGaming(enabled) => daemon_proxy.call("SetIgpuGaming", &(enabled,)).await,
         TrayAction::RefreshStatus => daemon_proxy.call("GetStatus", &()).await,
     };
 

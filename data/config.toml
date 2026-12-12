@@ -27,6 +27,13 @@ balanced = 25
 balanced_performance = 30
 performance = 35
 
+[gaming]
+# Shifts shared package TDP (e.g. 55 W on AC) from peak CPU boost toward the integrated Intel Arc GPU.
+# Toggle via tray ("iGPU Gaming Mode"), `mifs-powerctl gaming on|off`, or GameMode hooks.
+cpu_max_perf_pct = 75       # intel_pstate/max_perf_pct (safe bounds: 40..=100)
+epp = "balance_performance" # CPU HWP EPP while iGPU Gaming Mode is active
+enable_fan_boost = false    # Set true to also toggle WMI fan_boost with iGPU Gaming Mode
+
 [[quirks]]
 product_contains = "Redmi Book Pro 16 2024"
 board_contains = "TM2309"

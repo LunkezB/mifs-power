@@ -2,7 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use mifs_common::{validate_watts, MifsError, Profile, Result};
+use mifs_common::{
+    validate_watts, MifsError, Profile, Result, MAX_CPU_MAX_PERF_PCT, MIN_CPU_MAX_PERF_PCT,
+};
 
 /// Hardware interface to `/sys/class/platform-profile/*` and WMI device attributes.
 pub trait ProfileBackend: Send + Sync {
@@ -32,21 +34,76 @@ pub trait ThermalBackend: Send + Sync {
     fn read_cpu_temp_mc(&self) -> Option<i32>;
 }
 
-/// Best-effort CPU turbo boost, governor, and HWP EPP synchronization with the active hardware
-/// profile and AC/Battery state. Always ensures `intel_pstate/no_turbo = 0` so a stale power-saver
-/// state from another daemon never leaves Turbo Boost disabled.
-pub fn apply_cpu_epp_tuning(sysfs_root: &Path, profile: Profile, ac_online: bool) {
-    let no_turbo_path = sysfs_root.join("devices/system/cpu/intel_pstate/no_turbo");
+/// Parameters for best-effort CPU turbo, `max_perf_pct`, `hwp_dynamic_boost`, and HWP EPP tuning.
+#[derive(Debug, Clone, Copy)]
+pub struct CpuTuningOptions<'a> {
+    pub profile: Profile,
+    pub ac_online: bool,
+    pub igpu_gaming: bool,
+    pub gaming_cpu_max_perf_pct: u8,
+    pub gaming_epp: &'a str,
+}
+
+/// Best-effort CPU turbo boost, `max_perf_pct`, `hwp_dynamic_boost`, governor, and HWP EPP
+/// synchronization with the active hardware profile, AC/Battery state, and iGPU Gaming Mode.
+///
+/// - Always ensures `intel_pstate/no_turbo = 0` so a stale power-saver state from another daemon
+///   never leaves Turbo Boost disabled.
+/// - In `igpu_gaming` mode, sets `intel_pstate/max_perf_pct` to `gaming_cpu_max_perf_pct` (40..=100),
+///   disables `hwp_dynamic_boost` (0), and applies `gaming_epp` so more package TDP goes to Intel Arc.
+/// - Outside `igpu_gaming` mode, restores `intel_pstate/max_perf_pct = 100` and enables
+///   `hwp_dynamic_boost = 1` on AC `Performance` (0 otherwise).
+pub fn apply_cpu_epp_tuning(sysfs_root: &Path, opts: CpuTuningOptions<'_>) {
+    let pstate_dir = sysfs_root.join("devices/system/cpu/intel_pstate");
+    let no_turbo_path = pstate_dir.join("no_turbo");
     if no_turbo_path.exists() {
         let _ = fs::write(&no_turbo_path, "0\n");
     }
 
-    let target_epp = match (profile, ac_online) {
-        (Profile::LowPower, _) => "power\n",
-        (Profile::Balanced | Profile::BalancedPerformance, true)
-        | (Profile::Performance, false) => "balance_performance\n",
-        (Profile::Balanced | Profile::BalancedPerformance, false) => "balance_power\n",
-        (Profile::Performance, true) => "performance\n",
+    let min_perf_path = pstate_dir.join("min_perf_pct");
+    let max_perf_path = pstate_dir.join("max_perf_pct");
+    if max_perf_path.exists() {
+        let pct = if opts.igpu_gaming {
+            // TuneD's `throughput-performance` sets `min_perf_pct = 100`, which causes the kernel
+            // (`intel_pstate`) to clamp `max_perf_pct = max(min_perf_pct, val)` back to 100.
+            // Lower `min_perf_pct` first so the CPU can actually cap and downclock for Intel Arc.
+            if min_perf_path.exists() {
+                if let Err(err) = fs::write(&min_perf_path, "0\n") {
+                    tracing::warn!(error = %err, "failed to lower intel_pstate/min_perf_pct");
+                }
+            }
+            opts.gaming_cpu_max_perf_pct
+                .clamp(MIN_CPU_MAX_PERF_PCT, MAX_CPU_MAX_PERF_PCT)
+        } else {
+            MAX_CPU_MAX_PERF_PCT
+        };
+        if let Err(err) = fs::write(&max_perf_path, format!("{pct}\n")) {
+            tracing::warn!(pct, error = %err, "failed to write intel_pstate/max_perf_pct");
+        }
+    }
+
+    let hwp_boost_path = pstate_dir.join("hwp_dynamic_boost");
+    if hwp_boost_path.exists() {
+        let val = if opts.ac_online && opts.profile == Profile::Performance && !opts.igpu_gaming {
+            "1\n"
+        } else {
+            "0\n"
+        };
+        let _ = fs::write(&hwp_boost_path, val);
+    }
+
+    let target_epp_owned: String;
+    let target_epp: &str = if opts.igpu_gaming {
+        target_epp_owned = format!("{}\n", opts.gaming_epp.trim());
+        &target_epp_owned
+    } else {
+        match (opts.profile, opts.ac_online) {
+            (Profile::LowPower, _) => "power\n",
+            (Profile::Balanced | Profile::BalancedPerformance, true)
+            | (Profile::Performance, false) => "balance_performance\n",
+            (Profile::Balanced | Profile::BalancedPerformance, false) => "balance_power\n",
+            (Profile::Performance, true) => "performance\n",
+        }
     };
 
     let cpufreq_dir = sysfs_root.join("devices/system/cpu/cpufreq");
@@ -68,6 +125,14 @@ pub fn apply_cpu_epp_tuning(sysfs_root: &Path, profile: Profile, ac_online: bool
                 let _ = fs::write(&epp_path, target_epp);
             }
         }
+    }
+}
+
+/// Restores `intel_pstate/max_perf_pct = 100` (e.g. on clean daemon shutdown if iGPU Gaming was on).
+pub fn restore_cpu_max_perf(sysfs_root: &Path) {
+    let max_perf_path = sysfs_root.join("devices/system/cpu/intel_pstate/max_perf_pct");
+    if max_perf_path.exists() {
+        let _ = fs::write(&max_perf_path, format!("{MAX_CPU_MAX_PERF_PCT}\n"));
     }
 }
 
@@ -576,24 +641,80 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         let no_turbo = root.join("devices/system/cpu/intel_pstate/no_turbo");
+        let min_perf = root.join("devices/system/cpu/intel_pstate/min_perf_pct");
+        let max_perf = root.join("devices/system/cpu/intel_pstate/max_perf_pct");
+        let hwp_boost = root.join("devices/system/cpu/intel_pstate/hwp_dynamic_boost");
         let gov0 = root.join("devices/system/cpu/cpufreq/policy0/scaling_governor");
         let epp0 = root.join("devices/system/cpu/cpufreq/policy0/energy_performance_preference");
         write_file(&no_turbo, "1\n");
+        write_file(&min_perf, "100\n");
+        write_file(&max_perf, "100\n");
+        write_file(&hwp_boost, "0\n");
         write_file(&gov0, "performance\n");
         write_file(&epp0, "power\n");
 
-        apply_cpu_epp_tuning(root, Profile::Performance, true);
+        apply_cpu_epp_tuning(
+            root,
+            CpuTuningOptions {
+                profile: Profile::Performance,
+                ac_online: true,
+                igpu_gaming: false,
+                gaming_cpu_max_perf_pct: 75,
+                gaming_epp: "balance_performance",
+            },
+        );
         assert_eq!(fs::read_to_string(&no_turbo).unwrap(), "0\n");
+        assert_eq!(fs::read_to_string(&max_perf).unwrap(), "100\n");
+        assert_eq!(fs::read_to_string(&hwp_boost).unwrap(), "1\n");
         assert_eq!(fs::read_to_string(&epp0).unwrap(), "performance\n");
 
-        apply_cpu_epp_tuning(root, Profile::BalancedPerformance, true);
+        // Enable iGPU Gaming Mode -> lowers min_perf_pct before capping max_perf_pct
+        apply_cpu_epp_tuning(
+            root,
+            CpuTuningOptions {
+                profile: Profile::Performance,
+                ac_online: true,
+                igpu_gaming: true,
+                gaming_cpu_max_perf_pct: 75,
+                gaming_epp: "balance_performance",
+            },
+        );
+        assert_eq!(fs::read_to_string(&min_perf).unwrap(), "0\n");
+        assert_eq!(fs::read_to_string(&max_perf).unwrap(), "75\n");
+        assert_eq!(fs::read_to_string(&hwp_boost).unwrap(), "0\n");
         assert_eq!(fs::read_to_string(&gov0).unwrap(), "powersave\n");
         assert_eq!(fs::read_to_string(&epp0).unwrap(), "balance_performance\n");
 
-        apply_cpu_epp_tuning(root, Profile::BalancedPerformance, false);
+        // Disable iGPU Gaming Mode -> restores max_perf_pct = 100 and profile EPP
+        apply_cpu_epp_tuning(
+            root,
+            CpuTuningOptions {
+                profile: Profile::BalancedPerformance,
+                ac_online: false,
+                igpu_gaming: false,
+                gaming_cpu_max_perf_pct: 75,
+                gaming_epp: "balance_performance",
+            },
+        );
+        assert_eq!(fs::read_to_string(&max_perf).unwrap(), "100\n");
+        assert_eq!(fs::read_to_string(&hwp_boost).unwrap(), "0\n");
         assert_eq!(fs::read_to_string(&epp0).unwrap(), "balance_power\n");
 
-        apply_cpu_epp_tuning(root, Profile::LowPower, true);
+        apply_cpu_epp_tuning(
+            root,
+            CpuTuningOptions {
+                profile: Profile::LowPower,
+                ac_online: true,
+                igpu_gaming: false,
+                gaming_cpu_max_perf_pct: 75,
+                gaming_epp: "balance_performance",
+            },
+        );
         assert_eq!(fs::read_to_string(&epp0).unwrap(), "power\n");
+
+        // Clean shutdown restore
+        write_file(&max_perf, "75\n");
+        restore_cpu_max_perf(root);
+        assert_eq!(fs::read_to_string(&max_perf).unwrap(), "100\n");
     }
 }

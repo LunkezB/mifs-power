@@ -77,6 +77,9 @@ pub fn format_osd_text(status: &DaemonStatus) -> String {
         format!("{label} • Auto")
     };
 
+    if status.igpu_gaming {
+        text.push_str(" • iGPU Gaming");
+    }
     if status.fan_boost == FAN_BOOST_ON {
         text.push_str(" • Fan Boost");
     }
@@ -153,11 +156,16 @@ mod tests {
             ac_online: true,
             manual_limit_watts: 0,
             fan_boost: -1,
+            igpu_gaming: false,
             cpu_temp_mc: 62_000,
             driver_name: "bitland-mifs-wmi".into(),
         };
         assert_eq!(format_osd_text(&ac_auto), "Performance • Auto");
         assert_eq!(osd_icon_for_status(&ac_auto), "speedometer");
+
+        let mut gaming = ac_auto.clone();
+        gaming.igpu_gaming = true;
+        assert_eq!(format_osd_text(&gaming), "Performance • Auto • iGPU Gaming");
 
         let mut manual = ac_auto.clone();
         manual.manual_limit_watts = 40;

@@ -8,6 +8,7 @@ pub const DBUS_INTERFACE: &str = "org.mifspower.Daemon1";
 pub const POLKIT_ACTION_SET_PROFILE: &str = "org.mifspower.set-profile";
 pub const POLKIT_ACTION_SET_POWER_CAP: &str = "org.mifspower.set-power-cap";
 pub const POLKIT_ACTION_SET_FAN_BOOST: &str = "org.mifspower.set-fan-boost";
+pub const POLKIT_ACTION_SET_GAMING_MODE: &str = "org.mifspower.set-gaming-mode";
 
 pub const FAN_BOOST_UNKNOWN: i8 = -1;
 pub const FAN_BOOST_OFF: i8 = 0;
@@ -35,6 +36,8 @@ pub struct DaemonStatus {
     pub manual_limit_watts: u32,
     /// Tracked fan boost state (`-1` = unknown, `0` = off, `1` = on).
     pub fan_boost: i8,
+    /// Whether iGPU Gaming Mode (CPU boost cap + calmer EPP to shift TDP to Arc iGPU) is active.
+    pub igpu_gaming: bool,
     /// CPU package temperature in millidegrees Celsius (`TEMP_UNAVAILABLE_MC` if unavailable).
     pub cpu_temp_mc: i32,
     /// Platform profile driver name (e.g. `"bitland-mifs-wmi"`).

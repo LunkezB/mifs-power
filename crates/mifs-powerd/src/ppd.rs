@@ -6,7 +6,7 @@ use tracing::{debug, info, warn};
 use zbus::zvariant::{OwnedValue, Value};
 use zbus::{Connection, Proxy};
 
-use crate::backend::apply_cpu_epp_tuning;
+use crate::backend::{apply_cpu_epp_tuning, CpuTuningOptions};
 use crate::dbus_service::SharedController;
 
 const PPD_ENDPOINTS: [(&str, &str, &str); 2] = [
@@ -36,10 +36,16 @@ pub async fn maybe_sync_ppd(
     profile_str: &str,
     ac_online: bool,
 ) {
-    let (sync_epp, sync_ppd) = {
+    let (sync_epp, sync_ppd, igpu_gaming, gaming_pct, gaming_epp) = {
         let ctrl = controller.lock().await;
-        let g = &ctrl.config().general;
-        (g.sync_cpu_epp, g.sync_power_profiles_daemon)
+        let cfg = ctrl.config();
+        (
+            cfg.general.sync_cpu_epp,
+            cfg.general.sync_power_profiles_daemon,
+            ctrl.is_igpu_gaming(),
+            cfg.gaming.cpu_max_perf_pct,
+            cfg.gaming.epp.clone(),
+        )
     };
 
     let Ok(profile) = Profile::from_str(profile_str) else {
@@ -50,8 +56,17 @@ pub async fn maybe_sync_ppd(
         sync_ppd_daemon(connection, controller, profile).await;
     }
 
-    if sync_epp {
-        apply_cpu_epp_tuning(sysfs_root, profile, ac_online);
+    if sync_epp || igpu_gaming {
+        apply_cpu_epp_tuning(
+            sysfs_root,
+            CpuTuningOptions {
+                profile,
+                ac_online,
+                igpu_gaming,
+                gaming_cpu_max_perf_pct: gaming_pct,
+                gaming_epp: &gaming_epp,
+            },
+        );
     }
 }
 

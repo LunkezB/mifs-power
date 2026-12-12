@@ -12,6 +12,17 @@ pub const MAX_POWER_WATTS: u32 = 80;
 pub const DEFAULT_UNCLAMP_CEILING_WATTS: u32 = 75;
 pub const MIN_DEBOUNCE_MS: u64 = 20;
 pub const MAX_DEBOUNCE_MS: u64 = 2000;
+pub const MIN_CPU_MAX_PERF_PCT: u8 = 40;
+pub const MAX_CPU_MAX_PERF_PCT: u8 = 100;
+pub const DEFAULT_GAMING_CPU_MAX_PERF_PCT: u8 = 75;
+
+const VALID_EPP_VALUES: [&str; 5] = [
+    "default",
+    "performance",
+    "balance_performance",
+    "balance_power",
+    "power",
+];
 
 /// Per-profile MSR power limit rule.
 ///
@@ -241,12 +252,57 @@ impl RawProfileLimits {
     }
 }
 
+/// Settings applied while `iGPU Gaming Mode` is active.
+///
+/// Caps CPU package boost via `intel_pstate/max_perf_pct` and sets a calmer HWP EPP so more of
+/// the shared package TDP budget (e.g. 55 W on AC) flows to the integrated Intel Arc GPU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GamingConfig {
+    /// Value written to `intel_pstate/max_perf_pct` while iGPU Gaming Mode is active (40..=100).
+    pub cpu_max_perf_pct: u8,
+    /// CPU HWP `energy_performance_preference` while iGPU Gaming Mode is active.
+    pub epp: String,
+    /// Optional: also toggle WMI `fan_boost` when entering/leaving iGPU Gaming Mode.
+    pub enable_fan_boost: bool,
+}
+
+impl Default for GamingConfig {
+    fn default() -> Self {
+        Self {
+            cpu_max_perf_pct: DEFAULT_GAMING_CPU_MAX_PERF_PCT,
+            epp: "balance_performance".to_string(),
+            enable_fan_boost: false,
+        }
+    }
+}
+
+impl GamingConfig {
+    fn validate(&self) -> Result<()> {
+        if !(MIN_CPU_MAX_PERF_PCT..=MAX_CPU_MAX_PERF_PCT).contains(&self.cpu_max_perf_pct) {
+            return Err(MifsError::Config(format!(
+                "[gaming].cpu_max_perf_pct = {} is outside safe bounds [{MIN_CPU_MAX_PERF_PCT}..={MAX_CPU_MAX_PERF_PCT}]",
+                self.cpu_max_perf_pct
+            )));
+        }
+        let epp = self.epp.trim();
+        if !VALID_EPP_VALUES.contains(&epp) {
+            return Err(MifsError::Config(format!(
+                "[gaming].epp = '{epp}' is invalid (expected one of: {})",
+                VALID_EPP_VALUES.join(", ")
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RawConfig {
     general: RawGeneralConfig,
     ac: RawProfileLimits,
     battery: RawProfileLimits,
+    gaming: GamingConfig,
     quirks: Option<Vec<DmiQuirk>>,
 }
 
@@ -255,6 +311,7 @@ pub struct Config {
     pub general: GeneralConfig,
     pub ac: ProfileLimits,
     pub battery: ProfileLimits,
+    pub gaming: GamingConfig,
     pub quirks: Vec<DmiQuirk>,
     #[serde(skip)]
     explicit_general: ExplicitGeneral,
@@ -266,6 +323,7 @@ impl Default for Config {
             general: GeneralConfig::default(),
             ac: ProfileLimits::default_ac(),
             battery: ProfileLimits::default_battery(),
+            gaming: GamingConfig::default(),
             quirks: vec![DmiQuirk {
                 product_contains: Some("Redmi Book Pro 16 2024".to_string()),
                 board_contains: Some("TM2309".to_string()),
@@ -320,12 +378,15 @@ impl Config {
 
         let ac = raw.ac.resolve(ProfileLimits::default_ac());
         let battery = raw.battery.resolve(ProfileLimits::default_battery());
+        let mut gaming = raw.gaming;
+        gaming.epp = gaming.epp.trim().to_string();
         let quirks = raw.quirks.unwrap_or_else(|| Self::default().quirks);
 
         let cfg = Self {
             general,
             ac,
             battery,
+            gaming,
             quirks,
             explicit_general,
         };
@@ -361,6 +422,7 @@ impl Config {
         }
         self.ac.validate("ac")?;
         self.battery.validate("battery")?;
+        self.gaming.validate()?;
         for (idx, q) in self.quirks.iter().enumerate() {
             if let Some(w) = q.unclamp_ceiling_w {
                 if !(MIN_POWER_WATTS..=MAX_POWER_WATTS).contains(&w) {
@@ -530,5 +592,22 @@ fn_k_keycode = "KEY_PROG2"
         assert!(Config::parse_toml("[general]\nunknown_option = 1\n").is_err());
         // Unknown top-level section
         assert!(Config::parse_toml("[unknown_section]\nfoo = 1\n").is_err());
+        // Unknown key in [gaming]
+        assert!(Config::parse_toml("[gaming]\nfoo = 1\n").is_err());
+    }
+
+    #[test]
+    fn gaming_config_parses_and_validates_bounds() {
+        let cfg = Config::parse_toml(
+            "[gaming]\ncpu_max_perf_pct = 80\nepp = \"balance_power\"\nenable_fan_boost = true\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.gaming.cpu_max_perf_pct, 80);
+        assert_eq!(cfg.gaming.epp, "balance_power");
+        assert!(cfg.gaming.enable_fan_boost);
+
+        assert!(Config::parse_toml("[gaming]\ncpu_max_perf_pct = 20\n").is_err());
+        assert!(Config::parse_toml("[gaming]\ncpu_max_perf_pct = 105\n").is_err());
+        assert!(Config::parse_toml("[gaming]\nepp = \"invalid_epp\"\n").is_err());
     }
 }

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mifs_common::{
-    DaemonStatus, Profile, POLKIT_ACTION_SET_FAN_BOOST, POLKIT_ACTION_SET_POWER_CAP,
-    POLKIT_ACTION_SET_PROFILE,
+    DaemonStatus, Profile, POLKIT_ACTION_SET_FAN_BOOST, POLKIT_ACTION_SET_GAMING_MODE,
+    POLKIT_ACTION_SET_POWER_CAP, POLKIT_ACTION_SET_PROFILE,
 };
 use tokio::sync::Mutex;
 use zbus::message::Header;
@@ -13,7 +13,8 @@ use zbus::object_server::SignalEmitter;
 use zbus::{fdo, Connection};
 
 use crate::backend::{
-    SysfsPowerSupplyBackend, SysfsProfileBackend, SysfsRaplBackend, SysfsThermalBackend,
+    apply_cpu_epp_tuning, CpuTuningOptions, SysfsPowerSupplyBackend, SysfsProfileBackend,
+    SysfsRaplBackend, SysfsThermalBackend,
 };
 use crate::controller::{PowerController, SyncReason};
 use crate::polkit;
@@ -180,6 +181,43 @@ impl DaemonInterface {
             let mut ctrl = self.controller.lock().await;
             ctrl.set_fan_boost(enabled).map_err(Self::to_fdo_error)?
         };
+
+        emit_status_signals(&emitter, &outcome.status).await;
+        Ok(outcome.status)
+    }
+
+    async fn set_igpu_gaming(
+        &self,
+        enabled: bool,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> fdo::Result<DaemonStatus> {
+        let sender = Self::extract_sender(&header)?;
+        polkit::check_authorization(conn, sender, POLKIT_ACTION_SET_GAMING_MODE)
+            .await
+            .map_err(Self::to_fdo_error)?;
+
+        let (outcome, gaming_pct, gaming_epp) = {
+            let mut ctrl = self.controller.lock().await;
+            let outcome = ctrl.set_igpu_gaming(enabled).map_err(Self::to_fdo_error)?;
+            let pct = ctrl.config().gaming.cpu_max_perf_pct;
+            let epp = ctrl.config().gaming.epp.clone();
+            (outcome, pct, epp)
+        };
+
+        if let Ok(profile) = Profile::from_str(&outcome.status.profile) {
+            apply_cpu_epp_tuning(
+                &self.sysfs_root,
+                CpuTuningOptions {
+                    profile,
+                    ac_online: outcome.status.ac_online,
+                    igpu_gaming: enabled,
+                    gaming_cpu_max_perf_pct: gaming_pct,
+                    gaming_epp: &gaming_epp,
+                },
+            );
+        }
 
         emit_status_signals(&emitter, &outcome.status).await;
         Ok(outcome.status)

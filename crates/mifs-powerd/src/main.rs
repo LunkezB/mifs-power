@@ -5,8 +5,8 @@ use std::time::Duration;
 use clap::Parser;
 use mifs_common::{Config, DBUS_PATH, DBUS_SERVICE, DEFAULT_CONFIG_PATH};
 use mifs_powerd::backend::{
-    read_dmi_ids, ProfileBackend, SysfsPowerSupplyBackend, SysfsProfileBackend, SysfsRaplBackend,
-    SysfsThermalBackend,
+    read_dmi_ids, restore_cpu_max_perf, ProfileBackend, SysfsPowerSupplyBackend,
+    SysfsProfileBackend, SysfsRaplBackend, SysfsThermalBackend,
 };
 use mifs_powerd::controller::{PowerController, SyncReason};
 use mifs_powerd::dbus_service::{emit_status_signals, DaemonInterface, SharedController};
@@ -233,6 +233,12 @@ async fn run(args: Args) -> mifs_common::Result<()> {
                 }
             }
         }
+    }
+
+    // Never leave intel_pstate/max_perf_pct capped if the daemon shuts down while iGPU Gaming is on.
+    if shared.lock().await.is_igpu_gaming() {
+        info!("restoring intel_pstate/max_perf_pct to 100% before exit");
+        restore_cpu_max_perf(&args.sysfs_root);
     }
 
     Ok(())

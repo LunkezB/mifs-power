@@ -1,5 +1,5 @@
 Name:           mifs-power
-Version:        1.0.0
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Power, Intel RAPL MSR, OSD, and tray manager for bitland-mifs-wmi laptops
 
@@ -78,5 +78,8 @@ systemd-hwdb update >/dev/null 2>&1 || :
 %{_userunitdir}/mifs-power-agent.service
 
 %changelog
+* Sat Dec 12 2026 Vitaliy <vitaliy@localhost> - 1.1.0-1
+- Add zero-polling iGPU Gaming Mode (CPU max_perf_pct + EPP TDP shift for Intel Arc), hwp_dynamic_boost, and GameMode integration
+
 * Sat Dec 12 2026 Vitaliy <vitaliy@localhost> - 1.0.0-1
 - Initial v1.0.0 release with zero-polling mifs-powerd, mifs-powerctl, KDE OSD, and ksni tray

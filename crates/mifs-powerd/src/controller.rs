@@ -5,7 +5,7 @@ use mifs_common::{
     MifsError, PowerSource, Profile, Result, FAN_BOOST_OFF, FAN_BOOST_ON, FAN_BOOST_UNKNOWN,
     TEMP_UNAVAILABLE_MC,
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::backend::{PowerSupplyBackend, ProfileBackend, RaplBackend, ThermalBackend};
 
@@ -34,6 +34,7 @@ pub struct PowerController<P, R, S, T> {
     thermal_backend: T,
     manual_limit_watts: Option<u32>,
     fan_boost: Option<bool>,
+    igpu_gaming: bool,
     last_status: Option<DaemonStatus>,
     last_self_profile_write: Option<Instant>,
 }
@@ -60,6 +61,7 @@ where
             thermal_backend,
             manual_limit_watts: None,
             fan_boost: None,
+            igpu_gaming: false,
             last_status: None,
             last_self_profile_write: None,
         }
@@ -67,6 +69,10 @@ where
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    pub fn is_igpu_gaming(&self) -> bool {
+        self.igpu_gaming
     }
 
     pub fn profile_backend(&self) -> &P {
@@ -128,6 +134,7 @@ where
             ac_online,
             manual_limit_watts: self.manual_limit_watts.unwrap_or(0),
             fan_boost: self.fan_boost_code(),
+            igpu_gaming: self.igpu_gaming,
             cpu_temp_mc,
             driver_name: self.profile_backend.driver_name().to_string(),
         })
@@ -192,6 +199,7 @@ where
             ac_online,
             manual_limit_watts: self.manual_limit_watts.unwrap_or(0),
             fan_boost: self.fan_boost_code(),
+            igpu_gaming: self.igpu_gaming,
             cpu_temp_mc,
             driver_name: self.profile_backend.driver_name().to_string(),
         };
@@ -204,6 +212,7 @@ where
                 || prev.ac_online != status.ac_online
                 || prev.manual_limit_watts != status.manual_limit_watts
                 || prev.fan_boost != status.fan_boost
+                || prev.igpu_gaming != status.igpu_gaming
         });
 
         let should_emit_signal = match reason {
@@ -272,6 +281,21 @@ where
     pub fn set_fan_boost(&mut self, enabled: bool) -> Result<SyncOutcome> {
         self.profile_backend.set_fan_boost(enabled)?;
         self.fan_boost = Some(enabled);
+        self.sync(SyncReason::DbusRequest)
+    }
+
+    /// Enables or disables iGPU Gaming Mode (shifts shared package TDP from CPU boost to Arc iGPU).
+    /// If `[gaming].enable_fan_boost = true`, also best-effort toggles WMI `fan_boost`.
+    pub fn set_igpu_gaming(&mut self, enabled: bool) -> Result<SyncOutcome> {
+        self.igpu_gaming = enabled;
+        if self.config.gaming.enable_fan_boost {
+            match self.profile_backend.set_fan_boost(enabled) {
+                Ok(()) => self.fan_boost = Some(enabled),
+                Err(err) => {
+                    warn!(enabled, error = %err, "failed to toggle fan_boost for iGPU Gaming Mode");
+                }
+            }
+        }
         self.sync(SyncReason::DbusRequest)
     }
 }
@@ -548,5 +572,30 @@ mod tests {
             ctrl.request_cycle_profile().unwrap(),
             Profile::BalancedPerformance
         );
+    }
+
+    #[test]
+    fn igpu_gaming_toggles_state_and_optional_fan_boost() {
+        let mut cfg = Config::default();
+        cfg.gaming.enable_fan_boost = true;
+        let mut ctrl = PowerController::new(
+            cfg,
+            MockProfile::new(Profile::Performance, false),
+            MockRapl::new(75, 55),
+            MockPower {
+                ac: Mutex::new(true),
+            },
+            MockThermal(Some(65_000)),
+        );
+
+        let on = ctrl.set_igpu_gaming(true).unwrap();
+        assert!(on.status.igpu_gaming);
+        assert!(ctrl.is_igpu_gaming());
+        assert_eq!(on.status.fan_boost, FAN_BOOST_ON);
+
+        let off = ctrl.set_igpu_gaming(false).unwrap();
+        assert!(!off.status.igpu_gaming);
+        assert!(!ctrl.is_igpu_gaming());
+        assert_eq!(off.status.fan_boost, FAN_BOOST_OFF);
     }
 }

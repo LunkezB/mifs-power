@@ -77,10 +77,10 @@ to preserve deep C10 states on battery):
     such as `{Profile} • 35 W • Battery` or `{Profile} • 45 W • Cap` whenever a cap is active).
   * Provides an optional pure-D-Bus **StatusNotifierItem system tray** (`ksni`, no GTK/Qt) with
     profile selector, MSR PL1 limit presets (`Auto`, `20–75 W`, plus any active custom cap),
-    `Fan Boost` toggle, live PL1 wattage, and CPU temperature.
+    `iGPU Gaming Mode` toggle, `Fan Boost` toggle, live PL1 wattage, and CPU temperature.
 * **`mifs-powerctl`** (CLI client):
   * `status [--json]`, `profile <low-power|balanced|balanced-performance|performance|next>`,
-    `limit <10..80|auto>`, `fan-boost <on|off>`, and `doctor`.
+    `limit <10..80|auto>`, `gaming <on|off>`, `fan-boost <on|off>`, and `doctor`.
 
 ---
 
@@ -130,6 +130,7 @@ sudo make install
 ### Optional Distribution Packaging & Extras
 
 * **Fedora RPM / COPR spec:** [`packaging/fedora/mifs-power.spec`](packaging/fedora/mifs-power.spec)
+* **Optional GameMode + Mesa shader cache integration:** [`contrib/gamemode/README.md`](contrib/gamemode/README.md)
 * **Optional Fedora TuneD override (full 3-notch KDE slider sync):** [`contrib/fedora-tuned/README.md`](contrib/fedora-tuned/README.md)
 * **Optional kernel DKMS fix (`bitland-mifs-wmi` USB-C `performance`):** [`contrib/bitland-mifs-wmi-dkms/README.md`](contrib/bitland-mifs-wmi-dkms/README.md)
 
@@ -160,6 +161,11 @@ low_power = 20
 balanced = 25
 balanced_performance = 30
 performance = 35
+
+[gaming]
+cpu_max_perf_pct = 75         # intel_pstate/max_perf_pct in iGPU Gaming Mode (40..=100)
+epp = "balance_performance"   # CPU HWP EPP in iGPU Gaming Mode
+enable_fan_boost = false      # Optional: also toggle WMI fan_boost with iGPU Gaming Mode
 ```
 
 Explicit values under `[general]` always override built-in DMI model quirks. Partial `[ac]` and
@@ -190,6 +196,8 @@ mifs-powerctl profile low-power
 mifs-powerctl profile next
 mifs-powerctl limit 45        # Cap MSR PL1 to 45 W (valid: 10..=80 W)
 mifs-powerctl limit auto      # Restore AC/Battery policy
+mifs-powerctl gaming on       # Shift shared package TDP toward Intel Arc iGPU
+mifs-powerctl gaming off      # Restore full 100% CPU boost ceiling
 mifs-powerctl fan-boost on
 mifs-powerctl fan-boost off
 mifs-powerctl doctor          # Full sysfs, WMI, hwdb, Secure Boot, thermald & D-Bus diagnostics
@@ -203,11 +211,17 @@ mifs-powerctl doctor          # Full sysfs, WMI, hwdb, Secure Boot, thermald & D
   `platform-profile` sysfs attributes — no out-of-tree kernel modules are required.
 * **`thermald`:** Full cooperation. `mifs-powerd` never polls or overwrites `intel-rapl-mmio:0` and
   never fights thermal throttling.
-* **Direct CPU Turbo & HWP EPP (`sync_cpu_epp = true`):** `mifs-powerd` directly keeps
-  `intel_pstate/no_turbo = 0` and updates `energy_performance_preference` (`low-power` → `power`;
-  `balanced` / `balanced-performance` → `balance_performance` on AC, `balance_power` on Battery;
-  `performance` → `performance` on AC, `balance_performance` on Battery) — distro-agnostic and
-  immune to stale `powersave` (`no_turbo=1`) states.
+* **Direct CPU Turbo, HWP Boost & EPP (`sync_cpu_epp = true`):** `mifs-powerd` directly keeps
+  `intel_pstate/no_turbo = 0`, enables `hwp_dynamic_boost = 1` on AC `performance`, and updates
+  `energy_performance_preference` (`low-power` → `power`; `balanced` / `balanced-performance` →
+  `balance_performance` on AC, `balance_power` on Battery; `performance` → `performance` on AC,
+  `balance_performance` on Battery) — distro-agnostic and immune to stale `powersave`
+  (`no_turbo=1`) states.
+* **iGPU Gaming Mode (`[gaming]`):** Zero-polling toggle in the tray, CLI (`mifs-powerctl gaming
+  on|off`), or [`gamemoderun`](contrib/gamemode/README.md). Caps `intel_pstate/max_perf_pct`
+  (default `75%`) and applies a calmer HWP EPP (`balance_performance`) so more of the shared
+  package TDP (`~55 W` sustained on AC) goes to the integrated Intel Arc GPU in GPU-bound 3D games.
+  Cleanly restores `max_perf_pct = 100%` on toggle-off or daemon shutdown.
 * **Optional `tuned-ppd` / KDE Power & Battery slider sync (`sync_power_profiles_daemon`):**
   Disabled by default because stock Fedora `tuned` writes `low-power`/`balanced` to
   `/sys/firmware/acpi/platform_profile` during profile transitions (which on stock USB-C kernels

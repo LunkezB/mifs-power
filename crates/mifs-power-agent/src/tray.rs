@@ -13,6 +13,7 @@ pub enum TrayAction {
     SetProfile(Profile),
     SetPowerCap(u32),
     SetFanBoost(bool),
+    SetIgpuGaming(bool),
     RefreshStatus,
 }
 
@@ -24,6 +25,7 @@ pub struct MifsTray {
     pending_profile: Option<Profile>,
     pending_cap: Option<u32>,
     pending_fan_boost: Option<bool>,
+    pending_igpu_gaming: Option<bool>,
     action_tx: mpsc::Sender<TrayAction>,
 }
 
@@ -34,6 +36,7 @@ impl MifsTray {
             pending_profile: None,
             pending_cap: None,
             pending_fan_boost: None,
+            pending_igpu_gaming: None,
             action_tx,
         }
     }
@@ -42,6 +45,7 @@ impl MifsTray {
         self.pending_profile = None;
         self.pending_cap = None;
         self.pending_fan_boost = None;
+        self.pending_igpu_gaming = None;
         self.status = Some(status);
     }
 
@@ -49,6 +53,7 @@ impl MifsTray {
         self.pending_profile = None;
         self.pending_cap = None;
         self.pending_fan_boost = None;
+        self.pending_igpu_gaming = None;
     }
 
     fn available_profiles(&self) -> Vec<Profile> {
@@ -91,8 +96,13 @@ impl MifsTray {
         } else {
             "Auto policy".to_string()
         };
+        let gaming = if st.igpu_gaming {
+            " • iGPU Gaming"
+        } else {
+            ""
+        };
         format!(
-            "MSR {} W / MMIO {} W • {cap}",
+            "MSR {} W / MMIO {} W • {cap}{gaming}",
             st.msr_pl1_watts, st.mmio_pl1_watts
         )
     }
@@ -181,6 +191,9 @@ impl Tray for MifsTray {
                 .as_ref()
                 .is_some_and(|s| s.fan_boost == FAN_BOOST_ON)
         });
+        let igpu_gaming_checked = self
+            .pending_igpu_gaming
+            .unwrap_or_else(|| self.status.as_ref().is_some_and(|s| s.igpu_gaming));
 
         vec![
             StandardItem {
@@ -222,6 +235,18 @@ impl Tray for MifsTray {
                     options: limit_items,
                 }
                 .into()],
+                ..Default::default()
+            }
+            .into(),
+            CheckmarkItem {
+                label: "iGPU Gaming Mode".to_string(),
+                checked: igpu_gaming_checked,
+                enabled: self.status.is_some(),
+                activate: Box::new(|this: &mut Self| {
+                    let next = !this.status.as_ref().is_some_and(|s| s.igpu_gaming);
+                    this.pending_igpu_gaming = Some(next);
+                    let _ = this.action_tx.try_send(TrayAction::SetIgpuGaming(next));
+                }),
                 ..Default::default()
             }
             .into(),
@@ -283,6 +308,7 @@ mod tests {
             ac_online: true,
             manual_limit_watts: 0,
             fan_boost: FAN_BOOST_UNKNOWN,
+            igpu_gaming: false,
             cpu_temp_mc: 64_500,
             driver_name: "bitland-mifs-wmi".into(),
         });
@@ -299,12 +325,14 @@ mod tests {
             ac_online: false,
             manual_limit_watts: 20,
             fan_boost: FAN_BOOST_ON,
+            igpu_gaming: true,
             cpu_temp_mc: TEMP_UNAVAILABLE_MC,
             driver_name: "bitland-mifs-wmi".into(),
         });
         assert_eq!(tray.icon_name(), "battery-profile-powersave");
         assert_eq!(tray.summary_line(), "Quiet • 20 W • Battery");
         assert!(tray.detail_line().contains("Manual cap 20 W"));
+        assert!(tray.detail_line().contains("iGPU Gaming"));
     }
 
     #[test]
@@ -342,6 +370,7 @@ mod tests {
                 ac_online: false,
                 manual_limit_watts: 0,
                 fan_boost: FAN_BOOST_UNKNOWN,
+                igpu_gaming: false,
                 cpu_temp_mc: 54_000,
                 driver_name: "bitland-mifs-wmi".into(),
             }),
@@ -352,15 +381,18 @@ mod tests {
         tray.pending_profile = Some(Profile::Performance);
         tray.pending_cap = Some(45);
         tray.pending_fan_boost = Some(true);
+        tray.pending_igpu_gaming = Some(true);
 
         assert_eq!(tray.pending_profile, Some(Profile::Performance));
         assert_eq!(tray.pending_cap, Some(45));
         assert_eq!(tray.pending_fan_boost, Some(true));
+        assert_eq!(tray.pending_igpu_gaming, Some(true));
 
         // On D-Bus error, clear_pending restores authoritative daemon state
         tray.clear_pending();
         assert_eq!(tray.pending_profile, None);
         assert_eq!(tray.pending_cap, None);
         assert_eq!(tray.pending_fan_boost, None);
+        assert_eq!(tray.pending_igpu_gaming, None);
     }
 }
