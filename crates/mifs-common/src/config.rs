@@ -105,6 +105,11 @@ pub struct GeneralConfig {
     /// where writing WMI `0x00` freezes hardware `Fn + K`). Filtered from `available_profiles`
     /// in the tray menu and rejected by `SetProfile`.
     pub blocked_profiles: Vec<Profile>,
+    /// Rebind WMI event GUID `46C93E13-EE9B-4262-8488-563BCA757FEF` from `bitland-mifs-wmi` to
+    /// `redmi-wmi` at daemon startup if `bitland-mifs-wmi` won the kernel boot race.
+    /// Needed on Xiaomi TM2309 because `bitland_mifs_wmi_notify()` expects event `0x0f` and drops
+    /// Xiaomi's `0x16` `Fn + K` events, whereas `redmi-wmi` emits `KEY_PERFORMANCE`.
+    pub prefer_redmi_wmi_events: bool,
     /// Expected platform-profile driver name in `/sys/class/platform-profile/*/name`.
     pub driver_name: String,
 }
@@ -119,6 +124,7 @@ impl Default for GeneralConfig {
             sync_cpu_epp: true,
             sync_power_profiles_daemon: false,
             blocked_profiles: Vec::new(),
+            prefer_redmi_wmi_events: false,
             driver_name: "bitland-mifs-wmi".to_string(),
         }
     }
@@ -132,6 +138,7 @@ struct ExplicitGeneral {
     debounce_ms: bool,
     fn_k_keycode: bool,
     blocked_profiles: bool,
+    prefer_redmi_wmi_events: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,10 +161,10 @@ impl ProfileLimits {
 
     pub const fn default_battery() -> Self {
         Self {
-            low_power: LimitRule::CapWatts(20),
-            balanced: LimitRule::CapWatts(25),
-            balanced_performance: LimitRule::CapWatts(30),
-            performance: LimitRule::CapWatts(35),
+            low_power: LimitRule::FollowMmio,
+            balanced: LimitRule::FollowMmio,
+            balanced_performance: LimitRule::FollowMmio,
+            performance: LimitRule::FollowMmio,
         }
     }
 
@@ -200,6 +207,7 @@ pub struct DmiQuirk {
     pub debounce_ms: Option<u64>,
     pub fn_k_keycode: Option<String>,
     pub blocked_profiles: Option<Vec<Profile>>,
+    pub prefer_redmi_wmi_events: Option<bool>,
     pub note: Option<String>,
 }
 
@@ -227,6 +235,7 @@ struct RawGeneralConfig {
     sync_cpu_epp: Option<bool>,
     sync_power_profiles_daemon: Option<bool>,
     blocked_profiles: Option<Vec<Profile>>,
+    prefer_redmi_wmi_events: Option<bool>,
     driver_name: Option<String>,
 }
 
@@ -331,8 +340,9 @@ impl Default for Config {
                 debounce_ms: Some(150),
                 fn_k_keycode: Some("KEY_PERFORMANCE".to_string()),
                 blocked_profiles: Some(vec![Profile::Balanced]),
+                prefer_redmi_wmi_events: Some(true),
                 note: Some(
-                    "Xiaomi Redmi Book Pro 16 2024 (Meteor Lake-H, USB-C only; WMI balanced 0x00 freezes Fn+K)".to_string(),
+                    "Xiaomi Redmi Book Pro 16 2024 (Meteor Lake-H, USB-C only; WMI balanced 0x00 freezes Fn+K; redmi-wmi owns 0x16 Fn+K events)".to_string(),
                 ),
             }],
             explicit_general: ExplicitGeneral::default(),
@@ -351,6 +361,7 @@ impl Config {
             debounce_ms: raw.general.debounce_ms.is_some(),
             fn_k_keycode: raw.general.fn_k_keycode.is_some(),
             blocked_profiles: raw.general.blocked_profiles.is_some(),
+            prefer_redmi_wmi_events: raw.general.prefer_redmi_wmi_events.is_some(),
         };
 
         let general = GeneralConfig {
@@ -373,6 +384,10 @@ impl Config {
                 .general
                 .blocked_profiles
                 .unwrap_or(def_general.blocked_profiles),
+            prefer_redmi_wmi_events: raw
+                .general
+                .prefer_redmi_wmi_events
+                .unwrap_or(def_general.prefer_redmi_wmi_events),
             driver_name: raw.general.driver_name.unwrap_or(def_general.driver_name),
         };
 
@@ -442,11 +457,13 @@ impl Config {
         Ok(())
     }
 
-    /// Returns a clone with matching DMI quirk defaults applied.
-    /// Explicit user values in `[general]` always win over DMI quirks.
+    /// Returns a clone with matching built-in and configured DMI quirk defaults applied.
+    /// Precedence (lowest to highest): built-in defaults -> built-in DMI quirks ->
+    /// user `[[quirks]]` -> explicit `[general]` fields.
     pub fn apply_dmi_quirks(&self, product_name: &str, board_name: &str) -> Self {
         let mut resolved = self.clone();
-        for quirk in &self.quirks {
+        let builtin = Self::default().quirks;
+        for quirk in builtin.iter().chain(self.quirks.iter()) {
             if quirk.matches(product_name, board_name) {
                 if !self.explicit_general.unclamp_ceiling_w {
                     if let Some(w) = quirk.unclamp_ceiling_w {
@@ -466,6 +483,11 @@ impl Config {
                 if !self.explicit_general.blocked_profiles {
                     if let Some(ref blocked) = quirk.blocked_profiles {
                         resolved.general.blocked_profiles.clone_from(blocked);
+                    }
+                }
+                if !self.explicit_general.prefer_redmi_wmi_events {
+                    if let Some(prefer) = quirk.prefer_redmi_wmi_events {
+                        resolved.general.prefer_redmi_wmi_events = prefer;
                     }
                 }
             }
@@ -498,7 +520,7 @@ mod tests {
         );
         assert_eq!(
             cfg.rule_for(PowerSource::Battery, Profile::Performance),
-            LimitRule::CapWatts(35)
+            LimitRule::FollowMmio
         );
     }
 
@@ -527,7 +549,7 @@ performance = 32
         );
         assert_eq!(
             cfg.rule_for(PowerSource::Battery, Profile::LowPower),
-            LimitRule::CapWatts(20)
+            LimitRule::FollowMmio
         );
 
         let bad_high = "[battery]\nperformance = 150\n";
@@ -609,5 +631,29 @@ fn_k_keycode = "KEY_PROG2"
         assert!(Config::parse_toml("[gaming]\ncpu_max_perf_pct = 20\n").is_err());
         assert!(Config::parse_toml("[gaming]\ncpu_max_perf_pct = 105\n").is_err());
         assert!(Config::parse_toml("[gaming]\nepp = \"invalid_epp\"\n").is_err());
+    }
+
+    #[test]
+    fn v1_0_config_without_prefer_redmi_inherits_builtin_tm2309_quirk() {
+        let legacy = r#"
+[[quirks]]
+product_contains = "Redmi Book Pro 16 2024"
+board_contains = "TM2309"
+blocked_profiles = ["balanced"]
+"#;
+        let cfg = Config::parse_toml(legacy).unwrap();
+        let tm2309 = cfg.apply_dmi_quirks("Redmi Book Pro 16 2024", "TM2309");
+        assert!(tm2309.general.prefer_redmi_wmi_events);
+        assert_eq!(tm2309.general.blocked_profiles, vec![Profile::Balanced]);
+
+        // Explicit [general] override still wins
+        let disabled = Config::parse_toml("[general]\nprefer_redmi_wmi_events = false\n")
+            .unwrap()
+            .apply_dmi_quirks("Redmi Book Pro 16 2024", "TM2309");
+        assert!(!disabled.general.prefer_redmi_wmi_events);
+
+        // Other laptops keep false
+        let other = cfg.apply_dmi_quirks("Other Laptop", "OTHER");
+        assert!(!other.general.prefer_redmi_wmi_events);
     }
 }

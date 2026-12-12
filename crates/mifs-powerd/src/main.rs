@@ -5,8 +5,8 @@ use std::time::Duration;
 use clap::Parser;
 use mifs_common::{Config, DBUS_PATH, DBUS_SERVICE, DEFAULT_CONFIG_PATH};
 use mifs_powerd::backend::{
-    read_dmi_ids, restore_cpu_max_perf, ProfileBackend, SysfsPowerSupplyBackend,
-    SysfsProfileBackend, SysfsRaplBackend, SysfsThermalBackend,
+    ensure_redmi_wmi_event_binding, read_dmi_ids, restore_cpu_max_perf, ProfileBackend,
+    SysfsPowerSupplyBackend, SysfsProfileBackend, SysfsRaplBackend, SysfsThermalBackend,
 };
 use mifs_powerd::controller::{PowerController, SyncReason};
 use mifs_powerd::dbus_service::{emit_status_signals, DaemonInterface, SharedController};
@@ -119,6 +119,12 @@ async fn run(args: Args) -> mifs_common::Result<()> {
     .await;
 
     let (tx, mut rx) = mpsc::channel::<DaemonEvent>(64);
+
+    // On Xiaomi TM2309, ensure redmi-wmi owns WMI event GUID 46C93E13-... (so KEY_PERFORMANCE works
+    // even when bitland-mifs-wmi loaded first during boot).
+    if config.general.prefer_redmi_wmi_events && ensure_redmi_wmi_event_binding(&args.sysfs_root) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 
     // Trigger 2: Fn+K via evdev (zero-polling AsyncFd)
     if let Some(keycode) = parse_keycode(&config.general.fn_k_keycode) {

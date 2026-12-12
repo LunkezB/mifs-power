@@ -67,11 +67,16 @@ pub fn format_osd_text(status: &DaemonStatus) -> String {
         Err(_) => status.profile.as_str(),
     };
 
+    let msr_capping = status.mmio_pl1_watts > 0 && status.msr_pl1_watts < status.mmio_pl1_watts;
     let mut text = if status.manual_limit_watts > 0 {
         format!("{label} • {} W • Cap", status.effective_pl1_watts)
     } else if !status.ac_online {
-        format!("{label} • {} W • Battery", status.effective_pl1_watts)
-    } else if status.mmio_pl1_watts > 0 && status.msr_pl1_watts < status.mmio_pl1_watts {
+        if msr_capping {
+            format!("{label} • {} W • Battery", status.effective_pl1_watts)
+        } else {
+            format!("{label} • Auto • Battery")
+        }
+    } else if msr_capping {
         format!("{label} • {} W", status.effective_pl1_watts)
     } else {
         format!("{label} • Auto")
@@ -109,7 +114,7 @@ mod tests {
 
     #[test]
     fn battery_caps_override_high_mmio() {
-        let cfg = Config::default();
+        let cfg = Config::parse_toml("[battery]\nlow_power = 20\nperformance = 35\n").unwrap();
         // Observed on TM2309: MMIO can stay at 70 W even on battery in performance mode!
         let target =
             compute_target_msr_watts(&cfg, PowerSource::Battery, Profile::Performance, 70, None);
@@ -172,6 +177,13 @@ mod tests {
         manual.msr_pl1_watts = 40;
         manual.effective_pl1_watts = 40;
         assert_eq!(format_osd_text(&manual), "Performance • 40 W • Cap");
+
+        let mut battery_auto = ac_auto.clone();
+        battery_auto.ac_online = false;
+        assert_eq!(
+            format_osd_text(&battery_auto),
+            "Performance • Auto • Battery"
+        );
 
         let mut battery = ac_auto;
         battery.ac_online = false;

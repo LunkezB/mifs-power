@@ -118,15 +118,15 @@
 
 Exact behavior verified directly from `/lib/modules/7.3.8-300.fc45.x86_64/kernel/drivers/platform/x86/{bitland-mifs-wmi,redmi-wmi}.ko.xz`:
 
-### 4.1. WMI GUID Conflict (`POLLPRI` does NOT fire by default!)
-- `bitland-mifs-wmi` declares TWO WMI GUIDs:
-  - Control GUID: `B60BFB48-3E5B-49E4-A0E9-8CFFE1B3434B` → **bound to `bitland-mifs-wmi`**.
-  - Event GUID: `46C93E13-EE9B-4262-8488-563BCA757FEF` → **STOLEN by `redmi-wmi`** (`46C93E13-EE9B-4262-8488-563BCA757FEF-0` is bound to `redmi-wmi`, NOT `bitland-mifs-wmi`!).
-- Inside `bitland-mifs-wmi`, `bitland_mifs_wmi_notify()` DOES call `blocking_notifier_call_chain(..., BITLAND_NOTIFY_PLATFORM_PROFILE, ...)` → `bitland_notifier_callback()` → `platform_profile_notify()` when event `WMI_EVENT_PERFORMANCE_PLAN (0x0f)` arrives.
-- **However**, because `redmi-wmi` owns the event GUID on this system, `bitland_mifs_wmi_notify()` is **never invoked**, so `poll(POLLPRI)` on `platform-profile-0/profile` and `inotify` in `tuned-ppd` **will NOT fire on `Fn + K`** unless `redmi_wmi` is blacklisted/unbound.
-- **Design implication:**
-  - Rely on `evdev` (`Fn + K`) as the primary zero-polling trigger (works out of the box without blacklisting `redmi_wmi` and without breaking `Redmibook WMI keys` like Fn+Esc/touchpad/etc.).
-  - Still support optional `POLLPRI` on `platform-profile-0/profile` as a complementary trigger (for users/models where `bitland-mifs-wmi` binds the event GUID or when another tool writes to `platform_profile`).
+### 4.1. WMI Event GUID Boot Race (`bitland-mifs-wmi` vs `redmi-wmi`)
+- Both `bitland-mifs-wmi` and `redmi-wmi` declare `MODULE_ALIAS("wmi:46C93E13-EE9B-4262-8488-563BCA757FEF")` (with no DMI check in `redmi-wmi`), causing a **boot-time race condition** over event GUID `46C93E13-EE9B-4262-8488-563BCA757FEF-0` (while control GUID `B60BFB48-3E5B-49E4-A0E9-8CFFE1B3434B-4` always binds to `bitland-mifs-wmi`).
+- **Disassembly of `bitland_mifs_wmi_notify()` (kernel `7.3.8`) proved why `bitland-mifs-wmi` breaks `Fn + K` on TM2309 when it wins the race:**
+  - `bitland_mifs_wmi_notify()` checks `byte[0] == 0x01` and `byte[1] == 0x0f` (`WMI_EVENT_PERFORMANCE_PLAN`) before calling `platform_profile_notify()`.
+  - Xiaomi TM2309's EC sends `byte[0] == 0x01`, **`byte[1] == 0x16`** (`0x00011601` / `0x00021601` / `0x00031601`). When `bitland-mifs-wmi` owns `46C93E13-...`, it **silently drops `0x16`** — neither firing `POLLPRI` nor emitting `KEY_PERFORMANCE`!
+  - When `redmi-wmi` owns `46C93E13-...`, it decodes `0x16` and emits **`KEY_PERFORMANCE` (`0x2bd`)** on `"Redmibook WMI keys"` for every `Fn + K` tap.
+- **Design solution (DMI-gated in `mifs-powerd`):**
+  - Built-in TM2309 DMI quirk sets `prefer_redmi_wmi_events = true`. At daemon startup, if `bitland-mifs-wmi` won the race for `46C93E13-...`, `mifs-powerd` automatically unbinds `46C93E13-...` from `bitland-mifs-wmi` and binds it to `redmi-wmi` before opening `evdev`, guaranteeing `KEY_PERFORMANCE` on every boot without affecting non-Xiaomi Bitland laptops.
+  - Optional `POLLPRI` on `platform-profile-0/profile` remains enabled as a complementary trigger for non-Xiaomi models or external sysfs writes.
 
 ### 4.2. `bitland_check_performance_capability()` Restriction (`-EOPNOTSUPP` / `-95`)
 - In `laptop_profile_set()`:

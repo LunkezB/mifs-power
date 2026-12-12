@@ -22,10 +22,12 @@ balanced_performance = "follow_mmio"
 performance = "follow_mmio"
 
 [battery]
-low_power = 20
-balanced = 25
-balanced_performance = 30
-performance = 35
+# Full Xiaomi/Windows EC parity by default (EC MMIO governs power per profile).
+# Replace with integer watt caps (e.g. 20 / 25 / 30 / 35) if you prefer longer battery life.
+low_power = "follow_mmio"
+balanced = "follow_mmio"
+balanced_performance = "follow_mmio"
+performance = "follow_mmio"
 
 [gaming]
 # Shifts shared package TDP (e.g. 55 W on AC) from peak CPU boost toward the integrated Intel Arc GPU.
@@ -41,4 +43,5 @@ unclamp_ceiling_w = 75
 debounce_ms = 150
 fn_k_keycode = "KEY_PERFORMANCE"
 blocked_profiles = ["balanced"]
-note = "Xiaomi Redmi Book Pro 16 2024 (Intel Core Ultra 125H, USB-C only; WMI balanced 0x00 freezes Fn+K)"
+prefer_redmi_wmi_events = true
+note = "Xiaomi Redmi Book Pro 16 2024 (Intel Core Ultra 125H, USB-C only; WMI balanced 0x00 freezes Fn+K; redmi-wmi handles 0x16 Fn+K events)"

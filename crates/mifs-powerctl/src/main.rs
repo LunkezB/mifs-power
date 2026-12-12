@@ -257,25 +257,39 @@ async fn run_doctor() {
         }
     }
 
-    // 3. WMI event GUID conflict check (redmi_wmi vs bitland-mifs-wmi)
+    // 3. WMI event GUID ownership check (redmi-wmi vs bitland-mifs-wmi boot race)
     let redmi_bound =
         Path::new("/sys/bus/wmi/drivers/redmi-wmi/46C93E13-EE9B-4262-8488-563BCA757FEF-0").exists();
+    let bitland_bound =
+        Path::new("/sys/bus/wmi/drivers/bitland-mifs-wmi/46C93E13-EE9B-4262-8488-563BCA757FEF-0")
+            .exists();
     if redmi_bound {
         println!(
-            "[NOTE] WMI event GUID:   46C93E13-... is bound to redmi-wmi (POLLPRI will not fire on Fn+K; evdev is primary trigger)"
+            "[ OK ] WMI event GUID:   46C93E13-... bound to redmi-wmi (Redmibook WMI keys / KEY_PERFORMANCE active)"
+        );
+    } else if bitland_bound {
+        println!(
+            "[WARN] WMI event GUID:   46C93E13-... bound to bitland-mifs-wmi (on Xiaomi TM2309 this drops 0x16 Fn+K events; restart mifs-powerd to rebind to redmi-wmi)"
         );
     } else {
-        println!("[ OK ] WMI event GUID:   not grabbed by redmi-wmi");
+        println!("[INFO] WMI event GUID:   46C93E13-... not present on this model");
     }
 
     // 4. RAPL MSR & MMIO (dynamically discovered package-0 domains)
+    let ac_online = is_ac_online_sysfs();
+    let current_profile = find_platform_profile("bitland-mifs-wmi").map(|(_, profile, _)| profile);
     let msr = find_rapl_package0("intel-rapl:").and_then(|p| read_uw_to_w(&p));
     let mmio = find_rapl_package0("intel-rapl-mmio:").and_then(|p| read_uw_to_w(&p));
     match (msr, mmio) {
         (Some(msr_w), Some(mmio_w)) => {
-            if msr_w <= 28 && mmio_w > 28 {
+            if ac_online && msr_w <= 28 && mmio_w > 28 {
                 println!(
                     "[WARN] Intel RAPL PL1:   MSR={msr_w} W < MMIO={mmio_w} W (CPU is clamped by 28 W MSR limit!)"
+                );
+            } else if !ac_online && msr_w < mmio_w {
+                println!(
+                    "[ OK ] Intel RAPL PL1:   MSR={msr_w} W, MMIO={mmio_w} W, effective={} W (Battery policy cap)",
+                    msr_w.min(mmio_w)
                 );
             } else {
                 println!(
@@ -292,9 +306,15 @@ async fn run_doctor() {
     // 4b. Intel P-State Turbo Boost, max_perf_pct & hwp_dynamic_boost check
     if let Some(no_turbo) = read_trim("/sys/devices/system/cpu/intel_pstate/no_turbo") {
         if no_turbo == "1" {
-            println!(
-                "[WARN] CPU Turbo Boost:  DISABLED (intel_pstate/no_turbo=1; check sync_cpu_epp or tuned powersave)"
-            );
+            if current_profile.as_deref() == Some("low-power") {
+                println!(
+                    "[INFO] CPU Turbo Boost:  disabled in low-power (intel_pstate/no_turbo=1 via tuned powersave)"
+                );
+            } else {
+                println!(
+                    "[WARN] CPU Turbo Boost:  DISABLED (intel_pstate/no_turbo=1; check sync_cpu_epp or tuned powersave)"
+                );
+            }
         } else {
             println!("[ OK ] CPU Turbo Boost:  enabled (intel_pstate/no_turbo={no_turbo})");
         }
@@ -438,6 +458,34 @@ fn find_rapl_package0(prefix: &str) -> Option<String> {
 
 fn read_trim(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+}
+
+fn is_ac_online_sysfs() -> bool {
+    let Ok(entries) = fs::read_dir("/sys/class/power_supply") else {
+        return true;
+    };
+    let mut saw_mains = false;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if read_trim(dir.join("scope")).is_some_and(|s| s.eq_ignore_ascii_case("Device")) {
+            continue;
+        }
+        match read_trim(dir.join("type")).as_deref() {
+            Some("Mains") => {
+                saw_mains = true;
+                if read_trim(dir.join("online")).as_deref() == Some("1") {
+                    return true;
+                }
+            }
+            Some("USB" | "USB_PD" | "USB_C")
+                if read_trim(dir.join("online")).as_deref() == Some("1") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    !saw_mains
 }
 
 fn read_uw_to_w(path: &str) -> Option<u32> {

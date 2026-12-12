@@ -417,8 +417,9 @@ mod tests {
 
     #[test]
     fn startup_unclamps_28w_msr_and_ac_battery_transitions_apply_caps() {
+        let cfg = Config::parse_toml("[battery]\nperformance = 35\n").unwrap();
         let mut ctrl = PowerController::new(
-            Config::default(),
+            cfg,
             MockProfile::new(Profile::Performance, true),
             MockRapl::new(28, 55),
             MockPower {

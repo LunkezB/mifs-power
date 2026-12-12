@@ -73,8 +73,9 @@ to preserve deep C10 states on battery):
   * Subscribes to `StateChanged` signals over System D-Bus.
   * Displays native **KDE Plasma Wayland OSD** (`org.kde.plasmashell` `/org/kde/osdService`
     `showText`) with automatic fallback to `org.freedesktop.Notifications` reusing `replaces_id`
-    (shows clean `{Profile} • Auto` on AC `follow_mmio` while EC ramps MMIO, and exact watts
-    such as `{Profile} • 35 W • Battery` or `{Profile} • 45 W • Cap` whenever a cap is active).
+    (shows clean `{Profile} • Auto` / `{Profile} • Auto • Battery` in `follow_mmio` mode while EC
+    ramps MMIO, and exact watts such as `{Profile} • 35 W • Battery` or `{Profile} • 45 W • Cap`
+    whenever an explicit MSR cap is active).
   * Provides an optional pure-D-Bus **StatusNotifierItem system tray** (`ksni`, no GTK/Qt) with
     profile selector, MSR PL1 limit presets (`Auto`, `20–75 W`, plus any active custom cap),
     `iGPU Gaming Mode` toggle, `Fan Boost` toggle, live PL1 wattage, and CPU temperature.
@@ -157,10 +158,11 @@ balanced_performance = "follow_mmio"
 performance = "follow_mmio"
 
 [battery]
-low_power = 20
-balanced = 25
-balanced_performance = 30
-performance = 35
+# Full Xiaomi/Windows EC parity by default; optionally set integer watt caps (e.g. 20/25/30/35)
+low_power = "follow_mmio"
+balanced = "follow_mmio"
+balanced_performance = "follow_mmio"
+performance = "follow_mmio"
 
 [gaming]
 cpu_max_perf_pct = 75         # intel_pstate/max_perf_pct in iGPU Gaming Mode (40..=100)
@@ -170,9 +172,13 @@ enable_fan_boost = false      # Optional: also toggle WMI fan_boost with iGPU Ga
 
 Explicit values under `[general]` always override built-in DMI model quirks. Partial `[ac]` and
 `[battery]` sections inherit defaults for unspecified profiles. On **Xiaomi Redmi Book Pro 16 2024
-(`TM2309`)**, the built-in `[[quirks]]` entry also sets `blocked_profiles = ["balanced"]` to
-prevent writing WMI `0x00` (which freezes hardware `Fn + K` on that EC; override with
-`blocked_profiles = []` under `[general]` if ever needed).
+(`TM2309`)**, the built-in `[[quirks]]` entry also sets:
+* `blocked_profiles = ["balanced"]` — prevents writing WMI `0x00` (which freezes hardware `Fn + K`
+  on that EC; override with `blocked_profiles = []` under `[general]` if ever needed).
+* `prefer_redmi_wmi_events = true` — if `bitland-mifs-wmi` wins the kernel boot race for WMI event
+  GUID `46C93E13-EE9B-4262-8488-563BCA757FEF` (which silently drops Xiaomi's `0x16` `Fn + K`
+  events because `bitland_mifs_wmi_notify()` only checks `0x0f`), `mifs-powerd` automatically
+  rebinds that event GUID to `redmi-wmi` at startup so `KEY_PERFORMANCE` works on every boot.
 
 ### User Agent (`~/.config/mifs-power/agent.toml`)
 

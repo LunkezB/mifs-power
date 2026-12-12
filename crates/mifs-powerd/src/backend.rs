@@ -136,6 +136,65 @@ pub fn restore_cpu_max_perf(sysfs_root: &Path) {
     }
 }
 
+const WMI_EVENT_GUID_PREFIX: &str = "46C93E13-EE9B-4262-8488-563BCA757FEF";
+
+/// Rebinds WMI event GUID `46C93E13-EE9B-4262-8488-563BCA757FEF-*` from `bitland-mifs-wmi` to
+/// `redmi-wmi` if `bitland-mifs-wmi` won the kernel boot race.
+///
+/// On Xiaomi Redmi Book Pro 16 2024 (`TM2309`), `Fn + K` emits WMI event ID `0x16`, which
+/// `bitland_mifs_wmi_notify()` silently drops (it expects `0x0f`), whereas `redmi-wmi` translates
+/// `0x16` into `KEY_PERFORMANCE` on `"Redmibook WMI keys"`. Control GUID `B60BFB48-...` remains
+/// bound to `bitland-mifs-wmi` (`platform-profile-0`, `fan_boost`, `kbd_backlight`).
+///
+/// Returns `true` if a live rebind was performed so the caller can wait briefly for the new evdev
+/// node to appear.
+pub fn ensure_redmi_wmi_event_binding(sysfs_root: &Path) -> bool {
+    let bitland_dir = sysfs_root.join("bus/wmi/drivers/bitland-mifs-wmi");
+    let redmi_dir = sysfs_root.join("bus/wmi/drivers/redmi-wmi");
+    let unbind_path = bitland_dir.join("unbind");
+    let bind_path = redmi_dir.join("bind");
+
+    if !unbind_path.exists() || !bind_path.exists() {
+        return false;
+    }
+
+    let Ok(entries) = fs::read_dir(&bitland_dir) else {
+        return false;
+    };
+
+    let mut rebound = false;
+    for entry in entries.flatten() {
+        let Some(dev_name) = entry.file_name().to_str().map(String::from) else {
+            continue;
+        };
+        if !dev_name.starts_with(WMI_EVENT_GUID_PREFIX) {
+            continue;
+        }
+        tracing::info!(
+            device = %dev_name,
+            "bitland-mifs-wmi won WMI event boot race; rebinding event GUID to redmi-wmi for Fn+K KEY_PERFORMANCE"
+        );
+        if let Err(err) = fs::write(&unbind_path, format!("{dev_name}\n")) {
+            tracing::warn!(
+                device = %dev_name,
+                error = %err,
+                "failed to unbind WMI event device from bitland-mifs-wmi"
+            );
+            continue;
+        }
+        if let Err(err) = fs::write(&bind_path, format!("{dev_name}\n")) {
+            tracing::warn!(
+                device = %dev_name,
+                error = %err,
+                "failed to bind WMI event device to redmi-wmi"
+            );
+            continue;
+        }
+        rebound = true;
+    }
+    rebound
+}
+
 /// Reads `(product_name, board_name)` from `<sysfs_root>/class/dmi/id/`.
 pub fn read_dmi_ids(sysfs_root: &Path) -> (String, String) {
     let dmi_dir = sysfs_root.join("class/dmi/id");
@@ -716,5 +775,27 @@ mod tests {
         write_file(&max_perf, "75\n");
         restore_cpu_max_perf(root);
         assert_eq!(fs::read_to_string(&max_perf).unwrap(), "100\n");
+    }
+
+    #[test]
+    fn rebinds_wmi_event_guid_from_bitland_to_redmi_when_race_lost() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let dev = "46C93E13-EE9B-4262-8488-563BCA757FEF-0";
+        let bitland = root.join("bus/wmi/drivers/bitland-mifs-wmi");
+        let redmi = root.join("bus/wmi/drivers/redmi-wmi");
+        write_file(&bitland.join(dev), "");
+        write_file(&bitland.join("unbind"), "");
+        write_file(&redmi.join("bind"), "");
+
+        assert!(ensure_redmi_wmi_event_binding(root));
+        assert_eq!(
+            fs::read_to_string(bitland.join("unbind")).unwrap(),
+            format!("{dev}\n")
+        );
+        assert_eq!(
+            fs::read_to_string(redmi.join("bind")).unwrap(),
+            format!("{dev}\n")
+        );
     }
 }
