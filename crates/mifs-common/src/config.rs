@@ -1,0 +1,497 @@
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+use std::path::Path;
+
+use crate::error::{MifsError, Result};
+use crate::profile::{PowerSource, Profile};
+
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/mifs-power/config.toml";
+pub const MIN_POWER_WATTS: u32 = 10;
+pub const MAX_POWER_WATTS: u32 = 80;
+pub const DEFAULT_UNCLAMP_CEILING_WATTS: u32 = 70;
+pub const MIN_DEBOUNCE_MS: u64 = 20;
+pub const MAX_DEBOUNCE_MS: u64 = 2000;
+
+/// Per-profile MSR power limit rule.
+///
+/// Serializes in TOML as either `"follow_mmio"` or an integer wattage (e.g. `30`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitRule {
+    /// Unclamp MSR to `max(current_mmio_w, unclamp_ceiling_w)` so EC/DPTF (`intel-rapl-mmio:0`)
+    /// governs sustained power dynamically without sticking at a momentarily throttled value.
+    FollowMmio,
+    /// Enforce an explicit MSR cap in watts (`effective = min(MSR, MMIO)`).
+    CapWatts(u32),
+}
+
+impl Serialize for LimitRule {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match *self {
+            LimitRule::FollowMmio => serializer.serialize_str("follow_mmio"),
+            LimitRule::CapWatts(w) => serializer.serialize_u32(w),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LimitRule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct LimitRuleVisitor;
+
+        impl<'de> Visitor<'de> for LimitRuleVisitor {
+            type Value = LimitRule;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("\"follow_mmio\" or an integer power limit in watts (10..=80)")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "follow_mmio" | "auto" => Ok(LimitRule::FollowMmio),
+                    other => Err(E::custom(format!(
+                        "invalid limit rule '{other}' (expected \"follow_mmio\" or integer watts)"
+                    ))),
+                }
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                if v < 0 || v > u32::MAX as i64 {
+                    return Err(E::custom(format!("power limit {v} W is out of range")));
+                }
+                Ok(LimitRule::CapWatts(v as u32))
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                if v > u32::MAX as u64 {
+                    return Err(E::custom(format!("power limit {v} W is out of range")));
+                }
+                Ok(LimitRule::CapWatts(v as u32))
+            }
+        }
+
+        deserializer.deserialize_any(LimitRuleVisitor)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GeneralConfig {
+    /// Ceiling in watts used to unclamp MSR in `follow_mmio` mode.
+    /// Defaults to 70 W (matches cold MMIO ceiling observed on Redmi Book Pro 16 2024).
+    pub unclamp_ceiling_w: u32,
+    /// Debounce window (ms) after Fn+K / udev / POLLPRI events to let EC settle MMIO PL1.
+    pub debounce_ms: u64,
+    /// Linux input keycode name emitted by Fn+K after udev hwdb remapping.
+    pub fn_k_keycode: String,
+    /// Also watch `platform-profile-0/profile` via POLLPRI as a complementary trigger.
+    pub enable_pollpri: bool,
+    /// Expected platform-profile driver name in `/sys/class/platform-profile/*/name`.
+    pub driver_name: String,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            unclamp_ceiling_w: DEFAULT_UNCLAMP_CEILING_WATTS,
+            debounce_ms: 200,
+            fn_k_keycode: "KEY_PROG4".to_string(),
+            enable_pollpri: true,
+            driver_name: "bitland-mifs-wmi".to_string(),
+        }
+    }
+}
+
+/// Tracks which `[general]` fields were explicitly specified by the user in TOML,
+/// so explicit user overrides always take precedence over built-in/DMI model quirks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ExplicitGeneral {
+    unclamp_ceiling_w: bool,
+    debounce_ms: bool,
+    fn_k_keycode: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProfileLimits {
+    pub low_power: LimitRule,
+    pub balanced: LimitRule,
+    pub balanced_performance: LimitRule,
+    pub performance: LimitRule,
+}
+
+impl ProfileLimits {
+    pub const fn default_ac() -> Self {
+        Self {
+            low_power: LimitRule::FollowMmio,
+            balanced: LimitRule::FollowMmio,
+            balanced_performance: LimitRule::FollowMmio,
+            performance: LimitRule::FollowMmio,
+        }
+    }
+
+    pub const fn default_battery() -> Self {
+        Self {
+            low_power: LimitRule::CapWatts(20),
+            balanced: LimitRule::CapWatts(25),
+            balanced_performance: LimitRule::CapWatts(30),
+            performance: LimitRule::CapWatts(35),
+        }
+    }
+
+    pub const fn for_profile(&self, profile: Profile) -> LimitRule {
+        match profile {
+            Profile::LowPower => self.low_power,
+            Profile::Balanced => self.balanced,
+            Profile::BalancedPerformance => self.balanced_performance,
+            Profile::Performance => self.performance,
+        }
+    }
+
+    fn validate(&self, section: &str) -> Result<()> {
+        for (name, rule) in [
+            ("low_power", self.low_power),
+            ("balanced", self.balanced),
+            ("balanced_performance", self.balanced_performance),
+            ("performance", self.performance),
+        ] {
+            if let LimitRule::CapWatts(w) = rule {
+                if !(MIN_POWER_WATTS..=MAX_POWER_WATTS).contains(&w) {
+                    return Err(MifsError::Config(format!(
+                        "[{section}].{name} = {w} W is outside safe bounds [{MIN_POWER_WATTS}..={MAX_POWER_WATTS} W]"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Optional per-model DMI quirk defaults (applied only for `[general]` fields not explicitly
+/// overridden by the user).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DmiQuirk {
+    pub product_contains: Option<String>,
+    pub board_contains: Option<String>,
+    pub unclamp_ceiling_w: Option<u32>,
+    pub debounce_ms: Option<u64>,
+    pub fn_k_keycode: Option<String>,
+    pub note: Option<String>,
+}
+
+impl DmiQuirk {
+    pub fn matches(&self, product_name: &str, board_name: &str) -> bool {
+        let product_ok = self
+            .product_contains
+            .as_deref()
+            .is_none_or(|needle| product_name.contains(needle));
+        let board_ok = self
+            .board_contains
+            .as_deref()
+            .is_none_or(|needle| board_name.contains(needle));
+        (self.product_contains.is_some() || self.board_contains.is_some()) && product_ok && board_ok
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawGeneralConfig {
+    unclamp_ceiling_w: Option<u32>,
+    debounce_ms: Option<u64>,
+    fn_k_keycode: Option<String>,
+    enable_pollpri: Option<bool>,
+    driver_name: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawProfileLimits {
+    low_power: Option<LimitRule>,
+    balanced: Option<LimitRule>,
+    balanced_performance: Option<LimitRule>,
+    performance: Option<LimitRule>,
+}
+
+impl RawProfileLimits {
+    fn resolve(self, defaults: ProfileLimits) -> ProfileLimits {
+        ProfileLimits {
+            low_power: self.low_power.unwrap_or(defaults.low_power),
+            balanced: self.balanced.unwrap_or(defaults.balanced),
+            balanced_performance: self
+                .balanced_performance
+                .unwrap_or(defaults.balanced_performance),
+            performance: self.performance.unwrap_or(defaults.performance),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawConfig {
+    general: RawGeneralConfig,
+    ac: RawProfileLimits,
+    battery: RawProfileLimits,
+    quirks: Option<Vec<DmiQuirk>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Config {
+    pub general: GeneralConfig,
+    pub ac: ProfileLimits,
+    pub battery: ProfileLimits,
+    pub quirks: Vec<DmiQuirk>,
+    #[serde(skip)]
+    explicit_general: ExplicitGeneral,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            general: GeneralConfig::default(),
+            ac: ProfileLimits::default_ac(),
+            battery: ProfileLimits::default_battery(),
+            quirks: vec![DmiQuirk {
+                product_contains: Some("Redmi Book Pro 16 2024".to_string()),
+                board_contains: Some("TM2309".to_string()),
+                unclamp_ceiling_w: Some(70),
+                debounce_ms: Some(200),
+                fn_k_keycode: Some("KEY_PROG4".to_string()),
+                note: Some("Xiaomi Redmi Book Pro 16 2024 (Meteor Lake-H, USB-C only)".to_string()),
+            }],
+            explicit_general: ExplicitGeneral::default(),
+        }
+    }
+}
+
+impl Config {
+    pub fn parse_toml(content: &str) -> Result<Self> {
+        let raw: RawConfig = toml::from_str(content)
+            .map_err(|e| MifsError::Config(format!("failed to parse TOML: {e}")))?;
+
+        let def_general = GeneralConfig::default();
+        let explicit_general = ExplicitGeneral {
+            unclamp_ceiling_w: raw.general.unclamp_ceiling_w.is_some(),
+            debounce_ms: raw.general.debounce_ms.is_some(),
+            fn_k_keycode: raw.general.fn_k_keycode.is_some(),
+        };
+
+        let general = GeneralConfig {
+            unclamp_ceiling_w: raw
+                .general
+                .unclamp_ceiling_w
+                .unwrap_or(def_general.unclamp_ceiling_w),
+            debounce_ms: raw.general.debounce_ms.unwrap_or(def_general.debounce_ms),
+            fn_k_keycode: raw.general.fn_k_keycode.unwrap_or(def_general.fn_k_keycode),
+            enable_pollpri: raw
+                .general
+                .enable_pollpri
+                .unwrap_or(def_general.enable_pollpri),
+            driver_name: raw.general.driver_name.unwrap_or(def_general.driver_name),
+        };
+
+        let ac = raw.ac.resolve(ProfileLimits::default_ac());
+        let battery = raw.battery.resolve(ProfileLimits::default_battery());
+        let quirks = raw.quirks.unwrap_or_else(|| Self::default().quirks);
+
+        let cfg = Self {
+            general,
+            ac,
+            battery,
+            quirks,
+            explicit_general,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn load_or_default(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(content) => Self::parse_toml(&content),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(MifsError::Io(err)),
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if !(MIN_POWER_WATTS..=MAX_POWER_WATTS).contains(&self.general.unclamp_ceiling_w) {
+            return Err(MifsError::Config(format!(
+                "[general].unclamp_ceiling_w = {} W is outside safe bounds [{MIN_POWER_WATTS}..={MAX_POWER_WATTS} W]",
+                self.general.unclamp_ceiling_w
+            )));
+        }
+        if !(MIN_DEBOUNCE_MS..=MAX_DEBOUNCE_MS).contains(&self.general.debounce_ms) {
+            return Err(MifsError::Config(format!(
+                "[general].debounce_ms = {} ms is outside [{MIN_DEBOUNCE_MS}..={MAX_DEBOUNCE_MS} ms]",
+                self.general.debounce_ms
+            )));
+        }
+        if self.general.driver_name.trim().is_empty() {
+            return Err(MifsError::Config(
+                "[general].driver_name must not be empty".to_string(),
+            ));
+        }
+        self.ac.validate("ac")?;
+        self.battery.validate("battery")?;
+        for (idx, q) in self.quirks.iter().enumerate() {
+            if let Some(w) = q.unclamp_ceiling_w {
+                if !(MIN_POWER_WATTS..=MAX_POWER_WATTS).contains(&w) {
+                    return Err(MifsError::Config(format!(
+                        "quirks[{idx}].unclamp_ceiling_w = {w} W is outside [{MIN_POWER_WATTS}..={MAX_POWER_WATTS} W]"
+                    )));
+                }
+            }
+            if let Some(ms) = q.debounce_ms {
+                if !(MIN_DEBOUNCE_MS..=MAX_DEBOUNCE_MS).contains(&ms) {
+                    return Err(MifsError::Config(format!(
+                        "quirks[{idx}].debounce_ms = {ms} ms is outside [{MIN_DEBOUNCE_MS}..={MAX_DEBOUNCE_MS} ms]"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns a clone with matching DMI quirk defaults applied.
+    /// Explicit user values in `[general]` always win over DMI quirks.
+    pub fn apply_dmi_quirks(&self, product_name: &str, board_name: &str) -> Self {
+        let mut resolved = self.clone();
+        for quirk in &self.quirks {
+            if quirk.matches(product_name, board_name) {
+                if !self.explicit_general.unclamp_ceiling_w {
+                    if let Some(w) = quirk.unclamp_ceiling_w {
+                        resolved.general.unclamp_ceiling_w = w;
+                    }
+                }
+                if !self.explicit_general.debounce_ms {
+                    if let Some(ms) = quirk.debounce_ms {
+                        resolved.general.debounce_ms = ms;
+                    }
+                }
+                if !self.explicit_general.fn_k_keycode {
+                    if let Some(ref kc) = quirk.fn_k_keycode {
+                        resolved.general.fn_k_keycode = kc.clone();
+                    }
+                }
+            }
+        }
+        resolved
+    }
+
+    pub const fn rule_for(&self, source: PowerSource, profile: Profile) -> LimitRule {
+        match source {
+            PowerSource::Ac => self.ac.for_profile(profile),
+            PowerSource::Battery => self.battery.for_profile(profile),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_valid() {
+        let cfg = Config::default();
+        assert!(cfg.validate().is_ok());
+        assert_eq!(cfg.general.unclamp_ceiling_w, 70);
+        assert_eq!(cfg.general.debounce_ms, 200);
+        assert_eq!(cfg.general.fn_k_keycode, "KEY_PROG4");
+        assert_eq!(
+            cfg.rule_for(PowerSource::Ac, Profile::Performance),
+            LimitRule::FollowMmio
+        );
+        assert_eq!(
+            cfg.rule_for(PowerSource::Battery, Profile::Performance),
+            LimitRule::CapWatts(35)
+        );
+    }
+
+    #[test]
+    fn parse_partial_sections_and_reject_unsafe_watts() {
+        // Partial [ac] and [battery] sections inherit defaults for omitted profiles
+        let partial = r#"
+[ac]
+balanced = 45
+
+[battery]
+performance = 32
+"#;
+        let cfg = Config::parse_toml(partial).unwrap();
+        assert_eq!(
+            cfg.rule_for(PowerSource::Ac, Profile::Balanced),
+            LimitRule::CapWatts(45)
+        );
+        assert_eq!(
+            cfg.rule_for(PowerSource::Ac, Profile::Performance),
+            LimitRule::FollowMmio
+        );
+        assert_eq!(
+            cfg.rule_for(PowerSource::Battery, Profile::Performance),
+            LimitRule::CapWatts(32)
+        );
+        assert_eq!(
+            cfg.rule_for(PowerSource::Battery, Profile::LowPower),
+            LimitRule::CapWatts(20)
+        );
+
+        let bad_high = "[battery]\nperformance = 150\n";
+        assert!(Config::parse_toml(bad_high).is_err());
+
+        let bad_low = "[ac]\nlow_power = 5\n";
+        assert!(Config::parse_toml(bad_low).is_err());
+    }
+
+    #[test]
+    fn explicit_user_general_overrides_survive_dmi_quirks() {
+        let user_toml = r#"
+[general]
+unclamp_ceiling_w = 58
+debounce_ms = 120
+fn_k_keycode = "KEY_PROG3"
+"#;
+        let cfg = Config::parse_toml(user_toml).unwrap();
+        let resolved = cfg.apply_dmi_quirks("Redmi Book Pro 16 2024", "TM2309");
+        assert_eq!(resolved.general.unclamp_ceiling_w, 58);
+        assert_eq!(resolved.general.debounce_ms, 120);
+        assert_eq!(resolved.general.fn_k_keycode, "KEY_PROG3");
+    }
+
+    #[test]
+    fn omitted_general_fields_inherit_matching_dmi_quirk() {
+        let custom_quirk = r#"
+[[quirks]]
+product_contains = "Redmi Book Pro 16 2024"
+board_contains = "TM2309"
+unclamp_ceiling_w = 65
+debounce_ms = 250
+fn_k_keycode = "KEY_PROG2"
+"#;
+        let cfg = Config::parse_toml(custom_quirk).unwrap();
+        let matched = cfg.apply_dmi_quirks("Redmi Book Pro 16 2024", "TM2309");
+        assert_eq!(matched.general.unclamp_ceiling_w, 65);
+        assert_eq!(matched.general.debounce_ms, 250);
+        assert_eq!(matched.general.fn_k_keycode, "KEY_PROG2");
+
+        let unmatched = cfg.apply_dmi_quirks("Other Laptop", "OTHER");
+        assert_eq!(unmatched.general.unclamp_ceiling_w, 70);
+        assert_eq!(unmatched.general.debounce_ms, 200);
+        assert_eq!(unmatched.general.fn_k_keycode, "KEY_PROG4");
+    }
+
+    #[test]
+    fn shipped_default_config_toml_is_valid() {
+        let shipped = include_str!("../../../data/config.toml");
+        let cfg = Config::parse_toml(shipped).unwrap();
+        assert_eq!(cfg.general.unclamp_ceiling_w, 70);
+        assert_eq!(cfg.general.fn_k_keycode, "KEY_PROG4");
+        assert_eq!(cfg.quirks.len(), 1);
+    }
+
+    #[test]
+    fn rejects_unknown_toml_keys() {
+        // Hyphenated typo in [battery]
+        assert!(Config::parse_toml("[battery]\nlow-power = 20\n").is_err());
+        // Unknown key in [general]
+        assert!(Config::parse_toml("[general]\nunknown_option = 1\n").is_err());
+        // Unknown top-level section
+        assert!(Config::parse_toml("[unknown_section]\nfoo = 1\n").is_err());
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "mifs-powerd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mifs-common.workspace = true
+clap.workspace = true
+evdev.workspace = true
+futures-util.workspace = true
+libc.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+udev.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

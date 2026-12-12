@@ -1,0 +1,34 @@
+# mifs-power configuration (/etc/mifs-power/config.toml)
+#
+# Effective sustained CPU power on Intel Core Ultra is min(MSR PL1, MMIO PL1).
+# Setting "follow_mmio" unclamps MSR PL1 to max(current_mmio_w, unclamp_ceiling_w),
+# allowing EC/DPTF (intel-rapl-mmio:0) and thermald to regulate power dynamically
+# without MSR getting stuck at a transiently throttled value.
+# Setting an integer wattage (safe bounds: 10..=80 W) caps MSR PL1 at that value.
+
+[general]
+unclamp_ceiling_w = 70
+debounce_ms = 200
+fn_k_keycode = "KEY_PROG4"
+enable_pollpri = true
+driver_name = "bitland-mifs-wmi"
+
+[ac]
+low_power = "follow_mmio"
+balanced = "follow_mmio"
+balanced_performance = "follow_mmio"
+performance = "follow_mmio"
+
+[battery]
+low_power = 20
+balanced = 25
+balanced_performance = 30
+performance = 35
+
+[[quirks]]
+product_contains = "Redmi Book Pro 16 2024"
+board_contains = "TM2309"
+unclamp_ceiling_w = 70
+debounce_ms = 200
+fn_k_keycode = "KEY_PROG4"
+note = "Xiaomi Redmi Book Pro 16 2024 (Intel Core Ultra 125H, USB-C only)"

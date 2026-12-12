@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>mifs-power</vendor>
+  <vendor_url>https://github.com/vitaliy/mifs-power</vendor_url>
+
+  <action id="org.mifspower.set-profile">
+    <description>Change hardware platform power profile</description>
+    <message>Authentication is required to change the platform power profile.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.mifspower.set-power-cap">
+    <description>Set Intel RAPL MSR power limit</description>
+    <message>Authentication is required to change the CPU power limit.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.mifspower.set-fan-boost">
+    <description>Toggle maximum fan boost</description>
+    <message>Authentication is required to toggle fan boost.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

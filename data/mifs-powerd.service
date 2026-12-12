@@ -1,0 +1,29 @@
+[Unit]
+Description=mifs-power system daemon (bitland-mifs-wmi & Intel RAPL MSR manager)
+After=dbus.service systemd-udevd.service polkit.service
+Wants=polkit.service
+
+[Service]
+Type=dbus
+BusName=org.mifspower.Daemon
+ExecStart=/usr/local/bin/mifs-powerd --config /etc/mifs-power/config.toml
+Restart=on-failure
+RestartSec=2
+
+# Security hardening (real /sys/devices paths required because /sys/class/* are symlinks)
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=no
+ReadWritePaths=/sys/devices
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

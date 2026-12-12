@@ -1,0 +1,10 @@
+# User session agent configuration (~/.config/mifs-power/agent.toml)
+
+# Show KDE Plasma OSD (or freedesktop notification fallback) on profile/limit changes.
+osd_enabled = true
+
+# Show StatusNotifierItem system tray icon (requires KDE Plasma / Wayland tray host).
+tray_enabled = true
+
+# Fallback notification expiry in milliseconds (when KDE osdService is unavailable).
+fallback_timeout_ms = 2500

@@ -1,0 +1,9 @@
+# Map Fn+K performance profile key (AT translated set 2 scancode 0xf8 / setkeycodes e078)
+# to KEY_PROG4 (unbound in KDE Plasma Wayland, KWin, and XKB) on Xiaomi Redmi Book Pro 16 2024.
+#
+# Install to /etc/udev/hwdb.d/90-mifs-power-fnk.hwdb, then run:
+#   sudo systemd-hwdb update
+#   sudo udevadm trigger /dev/input/event*
+
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnXIAOMI:pnRedmiBookPro162024:*
+ KEYBOARD_KEY_f8=prog4

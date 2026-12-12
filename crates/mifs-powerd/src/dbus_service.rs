@@ -1,0 +1,207 @@
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mifs_common::{
+    DaemonStatus, Profile, POLKIT_ACTION_SET_FAN_BOOST, POLKIT_ACTION_SET_POWER_CAP,
+    POLKIT_ACTION_SET_PROFILE,
+};
+use tokio::sync::Mutex;
+use zbus::message::Header;
+use zbus::object_server::SignalEmitter;
+use zbus::{fdo, Connection};
+
+use crate::backend::{
+    SysfsPowerSupplyBackend, SysfsProfileBackend, SysfsRaplBackend, SysfsThermalBackend,
+};
+use crate::controller::{PowerController, SyncReason};
+use crate::polkit;
+
+pub type SharedController = Arc<
+    Mutex<
+        PowerController<
+            SysfsProfileBackend,
+            SysfsRaplBackend,
+            SysfsPowerSupplyBackend,
+            SysfsThermalBackend,
+        >,
+    >,
+>;
+
+pub struct DaemonInterface {
+    controller: SharedController,
+}
+
+impl DaemonInterface {
+    pub fn new(controller: SharedController) -> Self {
+        Self { controller }
+    }
+
+    fn to_fdo_error(err: mifs_common::MifsError) -> fdo::Error {
+        match err {
+            mifs_common::MifsError::Unauthorized(msg) => fdo::Error::AccessDenied(msg),
+            mifs_common::MifsError::InvalidProfile(msg) => fdo::Error::InvalidArgs(msg),
+            mifs_common::MifsError::PowerOutOfRange { .. } => {
+                fdo::Error::InvalidArgs(err.to_string())
+            }
+            mifs_common::MifsError::ProfileRejectedByDriver { .. }
+            | mifs_common::MifsError::Unsupported(_) => fdo::Error::NotSupported(err.to_string()),
+            other => fdo::Error::Failed(other.to_string()),
+        }
+    }
+
+    fn extract_sender<'a>(header: &'a Header<'a>) -> std::result::Result<&'a str, fdo::Error> {
+        header
+            .sender()
+            .map(|s| s.as_str())
+            .ok_or_else(|| fdo::Error::AccessDenied("missing D-Bus message sender".to_string()))
+    }
+}
+
+#[zbus::interface(name = "org.mifspower.Daemon1")]
+impl DaemonInterface {
+    async fn get_status(&self) -> fdo::Result<DaemonStatus> {
+        let ctrl = self.controller.lock().await;
+        ctrl.current_status().map_err(Self::to_fdo_error)
+    }
+
+    async fn set_profile(
+        &self,
+        profile: &str,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> fdo::Result<DaemonStatus> {
+        let sender = Self::extract_sender(&header)?;
+        polkit::check_authorization(conn, sender, POLKIT_ACTION_SET_PROFILE)
+            .await
+            .map_err(Self::to_fdo_error)?;
+
+        let parsed = Profile::from_str(profile).map_err(Self::to_fdo_error)?;
+        let settle_ms = {
+            let mut ctrl = self.controller.lock().await;
+            ctrl.request_profile(parsed).map_err(Self::to_fdo_error)?;
+            ctrl.config().general.debounce_ms
+        };
+
+        // Allow EC to settle MMIO PL1 before reading back and syncing MSR.
+        tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+
+        let outcome = {
+            let mut ctrl = self.controller.lock().await;
+            ctrl.sync(SyncReason::DbusRequest)
+                .map_err(Self::to_fdo_error)?
+        };
+
+        emit_status_signals(&emitter, &outcome.status).await;
+        Ok(outcome.status)
+    }
+
+    async fn cycle_profile(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> fdo::Result<DaemonStatus> {
+        let sender = Self::extract_sender(&header)?;
+        polkit::check_authorization(conn, sender, POLKIT_ACTION_SET_PROFILE)
+            .await
+            .map_err(Self::to_fdo_error)?;
+
+        let settle_ms = {
+            let mut ctrl = self.controller.lock().await;
+            ctrl.request_cycle_profile().map_err(Self::to_fdo_error)?;
+            ctrl.config().general.debounce_ms
+        };
+
+        tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+
+        let outcome = {
+            let mut ctrl = self.controller.lock().await;
+            ctrl.sync(SyncReason::DbusRequest)
+                .map_err(Self::to_fdo_error)?
+        };
+
+        emit_status_signals(&emitter, &outcome.status).await;
+        Ok(outcome.status)
+    }
+
+    /// Sets manual MSR power cap in watts (`0` restores automatic policy mode).
+    async fn set_power_cap(
+        &self,
+        watts: u32,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> fdo::Result<DaemonStatus> {
+        let sender = Self::extract_sender(&header)?;
+        polkit::check_authorization(conn, sender, POLKIT_ACTION_SET_POWER_CAP)
+            .await
+            .map_err(Self::to_fdo_error)?;
+
+        let override_opt = if watts == 0 { None } else { Some(watts) };
+        let outcome = {
+            let mut ctrl = self.controller.lock().await;
+            ctrl.set_power_cap(override_opt)
+                .map_err(Self::to_fdo_error)?
+        };
+
+        emit_status_signals(&emitter, &outcome.status).await;
+        Ok(outcome.status)
+    }
+
+    async fn set_fan_boost(
+        &self,
+        enabled: bool,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> fdo::Result<DaemonStatus> {
+        let sender = Self::extract_sender(&header)?;
+        polkit::check_authorization(conn, sender, POLKIT_ACTION_SET_FAN_BOOST)
+            .await
+            .map_err(Self::to_fdo_error)?;
+
+        let outcome = {
+            let mut ctrl = self.controller.lock().await;
+            ctrl.set_fan_boost(enabled).map_err(Self::to_fdo_error)?
+        };
+
+        emit_status_signals(&emitter, &outcome.status).await;
+        Ok(outcome.status)
+    }
+
+    #[zbus(signal)]
+    pub async fn state_changed(
+        emitter: &SignalEmitter<'_>,
+        status: DaemonStatus,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    pub async fn profile_changed(
+        emitter: &SignalEmitter<'_>,
+        profile: &str,
+        mmio_w: u32,
+        msr_w: u32,
+        ac_online: bool,
+        fan_boost: i8,
+    ) -> zbus::Result<()>;
+}
+
+pub async fn emit_status_signals(emitter: &SignalEmitter<'_>, status: &DaemonStatus) {
+    if let Err(err) = DaemonInterface::state_changed(emitter, status.clone()).await {
+        tracing::warn!(error = %err, "failed to emit StateChanged signal");
+    }
+    if let Err(err) = DaemonInterface::profile_changed(
+        emitter,
+        &status.profile,
+        status.mmio_pl1_watts,
+        status.msr_pl1_watts,
+        status.ac_online,
+        status.fan_boost,
+    )
+    .await
+    {
+        tracing::warn!(error = %err, "failed to emit ProfileChanged signal");
+    }
+}
