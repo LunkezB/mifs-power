@@ -18,6 +18,12 @@ pub enum TrayAction {
 
 pub struct MifsTray {
     status: Option<DaemonStatus>,
+    /// Optimistic pending selections while an async D-Bus request is in flight.
+    /// Setting and then clearing these on error guarantees `ksni` sees a menu diff
+    /// and emits `ItemsPropertiesUpdated`, reverting KDE Plasma's optimistic radio/checkbox state.
+    pending_profile: Option<Profile>,
+    pending_cap: Option<u32>,
+    pending_fan_boost: Option<bool>,
     action_tx: mpsc::Sender<TrayAction>,
 }
 
@@ -25,12 +31,24 @@ impl MifsTray {
     pub fn new(initial: Option<DaemonStatus>, action_tx: mpsc::Sender<TrayAction>) -> Self {
         Self {
             status: initial,
+            pending_profile: None,
+            pending_cap: None,
+            pending_fan_boost: None,
             action_tx,
         }
     }
 
     pub fn set_status(&mut self, status: DaemonStatus) {
+        self.pending_profile = None;
+        self.pending_cap = None;
+        self.pending_fan_boost = None;
         self.status = Some(status);
+    }
+
+    pub fn clear_pending(&mut self) {
+        self.pending_profile = None;
+        self.pending_cap = None;
+        self.pending_fan_boost = None;
     }
 
     fn available_profiles(&self) -> Vec<Profile> {
@@ -117,10 +135,11 @@ impl Tray for MifsTray {
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let profiles = self.available_profiles();
-        let current_profile = self
-            .status
-            .as_ref()
-            .and_then(|s| Profile::from_str(&s.profile).ok());
+        let current_profile = self.pending_profile.or_else(|| {
+            self.status
+                .as_ref()
+                .and_then(|s| Profile::from_str(&s.profile).ok())
+        });
         let selected_profile_idx = current_profile
             .and_then(|cur| profiles.iter().position(|&p| p == cur))
             .unwrap_or(0);
@@ -135,11 +154,12 @@ impl Tray for MifsTray {
             })
             .collect();
 
-        let current_cap = self
-            .status
-            .as_ref()
-            .map(|s| s.manual_limit_watts)
-            .unwrap_or(0);
+        let current_cap = self.pending_cap.unwrap_or_else(|| {
+            self.status
+                .as_ref()
+                .map(|s| s.manual_limit_watts)
+                .unwrap_or(0)
+        });
         let presets = limit_presets_with_current(current_cap);
         let selected_cap_idx = presets.iter().position(|&w| w == current_cap).unwrap_or(0);
 
@@ -159,10 +179,11 @@ impl Tray for MifsTray {
             .collect();
         let presets_for_cb = presets;
 
-        let fan_boost_checked = self
-            .status
-            .as_ref()
-            .is_some_and(|s| s.fan_boost == FAN_BOOST_ON);
+        let fan_boost_checked = self.pending_fan_boost.unwrap_or_else(|| {
+            self.status
+                .as_ref()
+                .is_some_and(|s| s.fan_boost == FAN_BOOST_ON)
+        });
 
         vec![
             StandardItem {
@@ -182,6 +203,7 @@ impl Tray for MifsTray {
                 selected: selected_profile_idx,
                 select: Box::new(move |this: &mut Self, idx| {
                     if let Some(&prof) = profiles_for_cb.get(idx) {
+                        this.pending_profile = Some(prof);
                         let _ = this.action_tx.try_send(TrayAction::SetProfile(prof));
                     }
                 }),
@@ -196,6 +218,7 @@ impl Tray for MifsTray {
                     selected: selected_cap_idx,
                     select: Box::new(move |this: &mut Self, idx| {
                         if let Some(&watts) = presets_for_cb.get(idx) {
+                            this.pending_cap = Some(watts);
                             let _ = this.action_tx.try_send(TrayAction::SetPowerCap(watts));
                         }
                     }),
@@ -214,6 +237,7 @@ impl Tray for MifsTray {
                         .status
                         .as_ref()
                         .is_some_and(|s| s.fan_boost == FAN_BOOST_ON);
+                    this.pending_fan_boost = Some(next);
                     let _ = this.action_tx.try_send(TrayAction::SetFanBoost(next));
                 }),
                 ..Default::default()

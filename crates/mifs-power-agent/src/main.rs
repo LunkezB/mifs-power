@@ -356,6 +356,10 @@ async fn handle_tray_action(
         }
         Err(err) => {
             warn!(error = %err, "tray action failed");
+            // Revert optimistic radio/checkbox selection so KDE Plasma dbusmenu clears stale checkmarks.
+            if let Some(handle) = tray_handle {
+                let _ = handle.update(|t| t.clear_pending()).await;
+            }
             if osd_enabled {
                 let msg = match &err {
                     zbus::Error::MethodError(name, detail, _)
