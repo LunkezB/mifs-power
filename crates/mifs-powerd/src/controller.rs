@@ -73,6 +73,12 @@ where
         &self.profile_backend
     }
 
+    /// Records a timestamp indicating that `mifs-powerd` (directly or via `tuned-ppd`)
+    /// initiated a platform-profile write, so subsequent `POLLPRI` echoes are suppressed.
+    pub fn mark_external_profile_write(&mut self) {
+        self.last_self_profile_write = Some(Instant::now());
+    }
+
     /// Returns true if a POLLPRI notification likely originated from our own recent sysfs write.
     pub fn is_recent_self_profile_write(&self, window: Duration) -> bool {
         self.last_self_profile_write
@@ -87,13 +93,21 @@ where
         }
     }
 
-    /// Reads current live hardware status without mutating MSR.
-    pub fn current_status(&self) -> Result<DaemonStatus> {
-        let profile = self.profile_backend.read_profile()?;
+    fn effective_choices(&self) -> Vec<Profile> {
         let choices = self
             .profile_backend
             .read_choices()
             .unwrap_or_else(|_| Profile::ALL.to_vec());
+        choices
+            .into_iter()
+            .filter(|p| !self.config.general.blocked_profiles.contains(p))
+            .collect()
+    }
+
+    /// Reads current live hardware status without mutating MSR.
+    pub fn current_status(&self) -> Result<DaemonStatus> {
+        let profile = self.profile_backend.read_profile()?;
+        let choices = self.effective_choices();
         let mmio_w = self.rapl_backend.read_mmio_pl1_watts()?;
         let msr_w = self.rapl_backend.read_msr_pl1_watts()?;
         let ac_online = self.power_supply_backend.is_ac_online()?;
@@ -123,10 +137,7 @@ where
     /// and manual override, then returns the refreshed status and whether to emit a D-Bus signal.
     pub fn sync(&mut self, reason: SyncReason) -> Result<SyncOutcome> {
         let profile = self.profile_backend.read_profile()?;
-        let choices = self
-            .profile_backend
-            .read_choices()
-            .unwrap_or_else(|_| Profile::ALL.to_vec());
+        let choices = self.effective_choices();
         let mmio_w = self.rapl_backend.read_mmio_pl1_watts()?;
         let current_msr_w = self.rapl_backend.read_msr_pl1_watts()?;
         let ac_online = self.power_supply_backend.is_ac_online()?;
@@ -210,13 +221,17 @@ where
         })
     }
 
-    /// Writes a requested platform profile to sysfs (validated against available choices).
+    /// Writes a requested platform profile to sysfs (validated against available & non-blocked choices).
     /// Call `sync(SyncReason::DbusRequest)` after an optional EC settle delay to refresh MMIO/MSR.
     pub fn request_profile(&mut self, profile: Profile) -> Result<()> {
-        let choices = self
-            .profile_backend
-            .read_choices()
-            .unwrap_or_else(|_| Profile::ALL.to_vec());
+        if self.config.general.blocked_profiles.contains(&profile) {
+            return Err(MifsError::Unsupported(format!(
+                "profile '{}' is disabled by DMI quirk on this model because EC state 0x00 freezes \
+                 hardware Fn+K (override via blocked_profiles = [] in config.toml if needed)",
+                profile.as_sysfs_str()
+            )));
+        }
+        let choices = self.effective_choices();
         if !choices.is_empty() && !choices.contains(&profile) {
             return Err(MifsError::InvalidProfile(
                 profile.as_sysfs_str().to_string(),
@@ -230,10 +245,7 @@ where
     /// Computes and requests the next profile in `choices`.
     pub fn request_cycle_profile(&mut self) -> Result<Profile> {
         let current = self.profile_backend.read_profile()?;
-        let choices = self
-            .profile_backend
-            .read_choices()
-            .unwrap_or_else(|_| Profile::ALL.to_vec());
+        let choices = self.effective_choices();
         let next = current.next_in(&choices);
         self.request_profile(next)?;
         Ok(next)
@@ -393,7 +405,7 @@ mod tests {
 
         let startup = ctrl.sync(SyncReason::Startup).unwrap();
         assert!(!startup.should_emit_signal);
-        assert_eq!(startup.status.msr_pl1_watts, 70);
+        assert_eq!(startup.status.msr_pl1_watts, 75);
         assert_eq!(startup.status.effective_pl1_watts, 55);
 
         // Unplug AC -> switches to Battery performance cap (35 W)
@@ -403,12 +415,12 @@ mod tests {
         assert_eq!(bat.status.msr_pl1_watts, 35);
         assert_eq!(bat.status.effective_pl1_watts, 35);
 
-        // Plug AC back in while hot (MMIO throttled to 45 W) -> unclamps MSR back to 70 W!
+        // Plug AC back in while hot (MMIO throttled to 45 W) -> unclamps MSR back to 75 W!
         *ctrl.power_supply_backend.ac.lock().unwrap() = true;
         *ctrl.rapl_backend.mmio.lock().unwrap() = 45;
         let ac = ctrl.sync(SyncReason::PowerSupplyChanged).unwrap();
         assert!(ac.should_emit_signal);
-        assert_eq!(ac.status.msr_pl1_watts, 70);
+        assert_eq!(ac.status.msr_pl1_watts, 75);
         assert_eq!(ac.status.effective_pl1_watts, 45);
     }
 
@@ -436,7 +448,7 @@ mod tests {
         // Restore auto
         let auto = ctrl.set_power_cap(None).unwrap();
         assert_eq!(auto.status.manual_limit_watts, 0);
-        assert_eq!(auto.status.msr_pl1_watts, 70);
+        assert_eq!(auto.status.msr_pl1_watts, 75);
         assert_eq!(auto.status.effective_pl1_watts, 63);
     }
 
@@ -486,7 +498,7 @@ mod tests {
             !tick.should_emit_signal,
             "transient MMIO thermal drift on udev tick must not trigger spurious OSD"
         );
-        assert_eq!(tick.status.msr_pl1_watts, 70);
+        assert_eq!(tick.status.msr_pl1_watts, 75);
         assert_eq!(tick.status.effective_pl1_watts, 45);
     }
 
@@ -511,5 +523,30 @@ mod tests {
         // manual_limit_watts must have rolled back to 45 W
         let status = ctrl.current_status().unwrap();
         assert_eq!(status.manual_limit_watts, 45);
+    }
+
+    #[test]
+    fn blocked_profile_is_hidden_and_rejected() {
+        let cfg = Config::default().apply_dmi_quirks("Redmi Book Pro 16 2024", "TM2309");
+        let mut ctrl = PowerController::new(
+            cfg,
+            MockProfile::new(Profile::LowPower, false),
+            MockRapl::new(75, 45),
+            MockPower {
+                ac: Mutex::new(true),
+            },
+            MockThermal(Some(50_000)),
+        );
+
+        let status = ctrl.current_status().unwrap();
+        assert!(!status.available_profiles.contains(&"balanced".to_string()));
+        assert!(matches!(
+            ctrl.request_profile(Profile::Balanced),
+            Err(MifsError::Unsupported(_))
+        ));
+        assert_eq!(
+            ctrl.request_cycle_profile().unwrap(),
+            Profile::BalancedPerformance
+        );
     }
 }

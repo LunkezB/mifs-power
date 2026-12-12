@@ -49,7 +49,7 @@ On `bitland-mifs-wmi` laptops like the **Xiaomi Redmi Book Pro 16 2024**:
 
 Because EC/DPTF dynamically adjusts `MMIO` down to `45 W` under heat and raises it back when cool,
 `mifs-power`'s `follow_mmio` mode unclamps MSR to `max(current_mmio_w, unclamp_ceiling_w)`
-(default `70 W`, safe bounds `[10..=80 W]`). That way MSR never gets stuck at a transiently
+(default `75 W`, safe bounds `[10..=80 W]`). That way MSR never gets stuck at a transiently
 throttled `45 W` value, and `thermald` / EC stay 100% in control with zero fighting.
 
 ---
@@ -84,16 +84,30 @@ to preserve deep C10 states on battery):
 
 ## Installation
 
-### Prerequisites (Fedora)
+`mifs-power` is **distribution-agnostic** — its Rust binaries rely only on standard Linux `sysfs`,
+`evdev`, `udev`, D-Bus, Polkit, and freedesktop/KDE session interfaces (`systemd` units + `Makefile`
+work across Fedora, Arch, Debian/Ubuntu, openSUSE, etc.). Distribution-specific extras are strictly
+optional under [`packaging/fedora/`](packaging/fedora/) and [`contrib/`](contrib/).
 
-```bash
-sudo dnf install rust cargo clippy rustfmt pkgconf-pkg-config systemd-devel
-```
+### Build Prerequisites
+
+* **Fedora:**
+  ```bash
+  sudo dnf install rust cargo clippy rustfmt pkgconf-pkg-config systemd-devel
+  ```
+* **Arch Linux:**
+  ```bash
+  sudo pacman -S rust pkgconf systemd-libs
+  ```
+* **Debian / Ubuntu:**
+  ```bash
+  sudo apt install cargo rustc pkg-config libudev-dev
+  ```
 
 ### Quick Install (`install.sh` / `Makefile`)
 
 ```bash
-git clone https://github.com/vitaliy/mifs-power.git
+git clone https://github.com/LunkezB/mifs-power.git
 cd mifs-power
 ./packaging/install.sh
 ```
@@ -111,9 +125,11 @@ make build
 sudo make install
 ```
 
-### Fedora RPM / COPR
+### Optional Distribution Packaging & Extras
 
-An RPM spec is provided at [`packaging/fedora/mifs-power.spec`](packaging/fedora/mifs-power.spec).
+* **Fedora RPM / COPR spec:** [`packaging/fedora/mifs-power.spec`](packaging/fedora/mifs-power.spec)
+* **Optional Fedora TuneD override (full 3-notch KDE slider sync):** [`contrib/fedora-tuned/README.md`](contrib/fedora-tuned/README.md)
+* **Optional kernel DKMS fix (`bitland-mifs-wmi` USB-C `performance`):** [`contrib/bitland-mifs-wmi-dkms/README.md`](contrib/bitland-mifs-wmi-dkms/README.md)
 
 ---
 
@@ -123,10 +139,12 @@ An RPM spec is provided at [`packaging/fedora/mifs-power.spec`](packaging/fedora
 
 ```toml
 [general]
-unclamp_ceiling_w = 70   # Ceiling for follow_mmio unclamping (safe bounds: 10..=80 W)
+unclamp_ceiling_w = 75   # Ceiling for follow_mmio unclamping (safe bounds: 10..=80 W)
 debounce_ms = 150        # Coalesce rapid Fn+K taps & let EC settle MMIO PL1
 fn_k_keycode = "KEY_PERFORMANCE"
 enable_pollpri = true
+sync_cpu_epp = true                 # Directly manage Turbo Boost (no_turbo=0) & CPU HWP EPP
+sync_power_profiles_daemon = false  # Opt-in: see contrib/fedora-tuned/ for safe KDE slider sync
 driver_name = "bitland-mifs-wmi"
 
 [ac]
@@ -180,9 +198,18 @@ mifs-powerctl doctor          # Full sysfs, WMI, hwdb, Secure Boot, thermald & D
   `platform-profile` sysfs attributes — no out-of-tree kernel modules are required.
 * **`thermald`:** Full cooperation. `mifs-powerd` never polls or overwrites `intel-rapl-mmio:0` and
   never fights thermal throttling.
-* **`tuned` / `tuned-ppd`:** `tuned-ppd` does not touch Intel RAPL MSR/MMIO. When `mifs-powerd`
-  writes `low-power` or `balanced` to `platform-profile-0/profile`, `tuned-ppd` mirrors the profile
-  automatically; `mifs-powerd` suppresses self-write `POLLPRI` echoes to avoid loops.
+* **Direct CPU Turbo & HWP EPP (`sync_cpu_epp = true`):** `mifs-powerd` directly keeps
+  `intel_pstate/no_turbo = 0` and updates `energy_performance_preference` (`power` /
+  `balance_performance` / `balance_power` / `performance`) across all profiles — distro-agnostic
+  and immune to stale `powersave` (`no_turbo=1`) states.
+* **Optional `tuned-ppd` / KDE Power & Battery slider sync (`sync_power_profiles_daemon`):**
+  Disabled by default because stock Fedora `tuned` writes `low-power`/`balanced` to
+  `/sys/firmware/acpi/platform_profile` during profile transitions (which on stock USB-C kernels
+  bounces `performance` back to `low-power` on rollback, and writing `balanced` / WMI `0x00`
+  freezes hardware `Fn + K` on TM2309). To safely sync all 3 positions of KDE's built-in Power &
+  Battery slider on Fedora, apply the optional TuneD drop-in in
+  [`contrib/fedora-tuned/README.md`](contrib/fedora-tuned/README.md) and set
+  `sync_power_profiles_daemon = true`.
 * **Upstream `bitland-mifs-wmi` USB-C quirk (Linux ≤ 7.3):**
   In stock kernel `7.3.x`, `bitland_check_performance_capability()` checks for a barrel DC charger
   (`WMI_SYSTEM_AC_CIRCULARHOLE`), causing `sysfs` writes of `balanced-performance` / `performance`

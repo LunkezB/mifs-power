@@ -9,7 +9,7 @@ use crate::profile::{PowerSource, Profile};
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/mifs-power/config.toml";
 pub const MIN_POWER_WATTS: u32 = 10;
 pub const MAX_POWER_WATTS: u32 = 80;
-pub const DEFAULT_UNCLAMP_CEILING_WATTS: u32 = 70;
+pub const DEFAULT_UNCLAMP_CEILING_WATTS: u32 = 75;
 pub const MIN_DEBOUNCE_MS: u64 = 20;
 pub const MAX_DEBOUNCE_MS: u64 = 2000;
 
@@ -84,6 +84,18 @@ pub struct GeneralConfig {
     pub fn_k_keycode: String,
     /// Also watch `platform-profile-0/profile` via POLLPRI as a complementary trigger.
     pub enable_pollpri: bool,
+    /// Directly synchronize `intel_pstate/no_turbo` and `cpufreq` `energy_performance_preference`
+    /// with the active hardware profile and AC/Battery state (distro-agnostic, zero PPD conflicts).
+    pub sync_cpu_epp: bool,
+    /// Optional: synchronize `org.freedesktop.UPower.PowerProfiles` (`tuned-ppd` / PPD) on Fn+K.
+    /// Disabled by default because stock TuneD rolls back `platform_profile` to `low-power`/`balanced`
+    /// on profile transitions, clobbering `performance` (and freezing Fn+K on TM2309) unless the
+    /// optional TuneD override (`contrib/fedora-tuned/`) or DKMS kernel fix is installed.
+    pub sync_power_profiles_daemon: bool,
+    /// Platform profiles blocked from programmatic selection (e.g. `["balanced"]` on TM2309,
+    /// where writing WMI `0x00` freezes hardware `Fn + K`). Filtered from `available_profiles`
+    /// in the tray menu and rejected by `SetProfile`.
+    pub blocked_profiles: Vec<Profile>,
     /// Expected platform-profile driver name in `/sys/class/platform-profile/*/name`.
     pub driver_name: String,
 }
@@ -95,6 +107,9 @@ impl Default for GeneralConfig {
             debounce_ms: 150,
             fn_k_keycode: "KEY_PERFORMANCE".to_string(),
             enable_pollpri: true,
+            sync_cpu_epp: true,
+            sync_power_profiles_daemon: false,
+            blocked_profiles: Vec::new(),
             driver_name: "bitland-mifs-wmi".to_string(),
         }
     }
@@ -107,6 +122,7 @@ struct ExplicitGeneral {
     unclamp_ceiling_w: bool,
     debounce_ms: bool,
     fn_k_keycode: bool,
+    blocked_profiles: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -174,6 +190,7 @@ pub struct DmiQuirk {
     pub unclamp_ceiling_w: Option<u32>,
     pub debounce_ms: Option<u64>,
     pub fn_k_keycode: Option<String>,
+    pub blocked_profiles: Option<Vec<Profile>>,
     pub note: Option<String>,
 }
 
@@ -198,6 +215,9 @@ struct RawGeneralConfig {
     debounce_ms: Option<u64>,
     fn_k_keycode: Option<String>,
     enable_pollpri: Option<bool>,
+    sync_cpu_epp: Option<bool>,
+    sync_power_profiles_daemon: Option<bool>,
+    blocked_profiles: Option<Vec<Profile>>,
     driver_name: Option<String>,
 }
 
@@ -251,11 +271,12 @@ impl Default for Config {
             quirks: vec![DmiQuirk {
                 product_contains: Some("Redmi Book Pro 16 2024".to_string()),
                 board_contains: Some("TM2309".to_string()),
-                unclamp_ceiling_w: Some(70),
+                unclamp_ceiling_w: Some(75),
                 debounce_ms: Some(150),
                 fn_k_keycode: Some("KEY_PERFORMANCE".to_string()),
+                blocked_profiles: Some(vec![Profile::Balanced]),
                 note: Some(
-                    "Xiaomi Redmi Book Pro 16 2024 (Meteor Lake-H, USB-C only; Fn+K via Redmibook WMI KEY_PERFORMANCE)".to_string(),
+                    "Xiaomi Redmi Book Pro 16 2024 (Meteor Lake-H, USB-C only; WMI balanced 0x00 freezes Fn+K)".to_string(),
                 ),
             }],
             explicit_general: ExplicitGeneral::default(),
@@ -273,6 +294,7 @@ impl Config {
             unclamp_ceiling_w: raw.general.unclamp_ceiling_w.is_some(),
             debounce_ms: raw.general.debounce_ms.is_some(),
             fn_k_keycode: raw.general.fn_k_keycode.is_some(),
+            blocked_profiles: raw.general.blocked_profiles.is_some(),
         };
 
         let general = GeneralConfig {
@@ -286,6 +308,15 @@ impl Config {
                 .general
                 .enable_pollpri
                 .unwrap_or(def_general.enable_pollpri),
+            sync_cpu_epp: raw.general.sync_cpu_epp.unwrap_or(def_general.sync_cpu_epp),
+            sync_power_profiles_daemon: raw
+                .general
+                .sync_power_profiles_daemon
+                .unwrap_or(def_general.sync_power_profiles_daemon),
+            blocked_profiles: raw
+                .general
+                .blocked_profiles
+                .unwrap_or(def_general.blocked_profiles),
             driver_name: raw.general.driver_name.unwrap_or(def_general.driver_name),
         };
 
@@ -372,6 +403,11 @@ impl Config {
                         resolved.general.fn_k_keycode = kc.clone();
                     }
                 }
+                if !self.explicit_general.blocked_profiles {
+                    if let Some(ref blocked) = quirk.blocked_profiles {
+                        resolved.general.blocked_profiles = blocked.clone();
+                    }
+                }
             }
         }
         resolved
@@ -393,7 +429,7 @@ mod tests {
     fn default_config_is_valid() {
         let cfg = Config::default();
         assert!(cfg.validate().is_ok());
-        assert_eq!(cfg.general.unclamp_ceiling_w, 70);
+        assert_eq!(cfg.general.unclamp_ceiling_w, 75);
         assert_eq!(cfg.general.debounce_ms, 150);
         assert_eq!(cfg.general.fn_k_keycode, "KEY_PERFORMANCE");
         assert_eq!(
@@ -473,7 +509,7 @@ fn_k_keycode = "KEY_PROG2"
         assert_eq!(matched.general.fn_k_keycode, "KEY_PROG2");
 
         let unmatched = cfg.apply_dmi_quirks("Other Laptop", "OTHER");
-        assert_eq!(unmatched.general.unclamp_ceiling_w, 70);
+        assert_eq!(unmatched.general.unclamp_ceiling_w, 75);
         assert_eq!(unmatched.general.debounce_ms, 150);
         assert_eq!(unmatched.general.fn_k_keycode, "KEY_PERFORMANCE");
     }
@@ -482,7 +518,7 @@ fn_k_keycode = "KEY_PROG2"
     fn shipped_default_config_toml_is_valid() {
         let shipped = include_str!("../../../data/config.toml");
         let cfg = Config::parse_toml(shipped).unwrap();
-        assert_eq!(cfg.general.unclamp_ceiling_w, 70);
+        assert_eq!(cfg.general.unclamp_ceiling_w, 75);
         assert_eq!(cfg.general.debounce_ms, 150);
         assert_eq!(cfg.general.fn_k_keycode, "KEY_PERFORMANCE");
         assert_eq!(cfg.quirks.len(), 1);

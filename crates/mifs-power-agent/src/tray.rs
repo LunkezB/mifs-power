@@ -6,7 +6,7 @@ use mifs_common::{policy::osd_icon_for_status, DaemonStatus, Profile, FAN_BOOST_
 use tokio::sync::mpsc;
 
 /// Quick MSR PL1 presets exposed in the tray submenu (`0` = automatic policy).
-pub const LIMIT_PRESETS_WATTS: [u32; 9] = [0, 20, 25, 30, 35, 45, 55, 63, 70];
+pub const LIMIT_PRESETS_WATTS: [u32; 9] = [0, 20, 25, 30, 35, 45, 55, 63, 75];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayAction {

@@ -56,17 +56,26 @@ pub fn effective_limit_watts(msr_watts: u32, mmio_watts: u32) -> u32 {
 }
 
 /// Formats a concise English OSD string for KDE Plasma / freedesktop notifications.
+///
+/// When an explicit MSR cap is active (manual cap, Battery policy, or AC cap lower than MMIO),
+/// displays the exact wattage immediately. On AC `follow_mmio` (where MSR is unclamped at or above
+/// MMIO and EC ramps MMIO asynchronously over 1–4 s), displays `Auto` instead of a stale
+/// pre-ramp wattage from the previous profile.
 pub fn format_osd_text(status: &DaemonStatus) -> String {
     let label = Profile::from_str(&status.profile)
         .map(Profile::display_name)
         .unwrap_or(&status.profile);
 
-    let mut text = format!("{label} • {} W", status.effective_pl1_watts);
-    if status.manual_limit_watts > 0 {
-        text.push_str(" • Cap");
+    let mut text = if status.manual_limit_watts > 0 {
+        format!("{label} • {} W • Cap", status.effective_pl1_watts)
     } else if !status.ac_online {
-        text.push_str(" • Battery");
-    }
+        format!("{label} • {} W • Battery", status.effective_pl1_watts)
+    } else if status.mmio_pl1_watts > 0 && status.msr_pl1_watts < status.mmio_pl1_watts {
+        format!("{label} • {} W", status.effective_pl1_watts)
+    } else {
+        format!("{label} • Auto")
+    };
+
     if status.fan_boost == 1 {
         text.push_str(" • Fan Boost");
     }
@@ -86,14 +95,14 @@ mod tests {
 
     #[test]
     fn follow_mmio_unclamps_above_transient_thermal_throttle() {
-        let cfg = Config::default(); // unclamp_ceiling_w = 70
-                                     // Even if EC/thermald temporarily throttled MMIO to 45 W, MSR stays unclamped at 70 W.
+        let cfg = Config::default(); // unclamp_ceiling_w = 75
+                                     // Even if EC/thermald temporarily throttled MMIO to 45 W, MSR stays unclamped at 75 W.
         let target =
             compute_target_msr_watts(&cfg, PowerSource::Ac, Profile::Performance, 45, None);
-        assert_eq!(target, 70);
+        assert_eq!(target, 75);
         assert_eq!(effective_limit_watts(target, 45), 45);
-        // Once laptop cools and MMIO recovers to 70 W, effective PL1 recovers to 70 W automatically.
-        assert_eq!(effective_limit_watts(target, 70), 70);
+        // Once laptop cools and MMIO recovers to 75 W, effective PL1 recovers to 75 W automatically.
+        assert_eq!(effective_limit_watts(target, 75), 75);
     }
 
     #[test]
@@ -136,19 +145,31 @@ mod tests {
 
     #[test]
     fn osd_formatting() {
-        let status = DaemonStatus {
+        let ac_auto = DaemonStatus {
             profile: "performance".into(),
             available_profiles: vec!["low-power".into(), "performance".into()],
-            mmio_pl1_watts: 55,
-            msr_pl1_watts: 70,
-            effective_pl1_watts: 55,
+            mmio_pl1_watts: 45,
+            msr_pl1_watts: 75,
+            effective_pl1_watts: 45,
             ac_online: true,
             manual_limit_watts: 0,
             fan_boost: -1,
             cpu_temp_mc: 62_000,
             driver_name: "bitland-mifs-wmi".into(),
         };
-        assert_eq!(format_osd_text(&status), "Performance • 55 W");
-        assert_eq!(osd_icon_for_status(&status), "speedometer");
+        assert_eq!(format_osd_text(&ac_auto), "Performance • Auto");
+        assert_eq!(osd_icon_for_status(&ac_auto), "speedometer");
+
+        let mut manual = ac_auto.clone();
+        manual.manual_limit_watts = 40;
+        manual.msr_pl1_watts = 40;
+        manual.effective_pl1_watts = 40;
+        assert_eq!(format_osd_text(&manual), "Performance • 40 W • Cap");
+
+        let mut battery = ac_auto;
+        battery.ac_online = false;
+        battery.msr_pl1_watts = 35;
+        battery.effective_pl1_watts = 35;
+        assert_eq!(format_osd_text(&battery), "Performance • 35 W • Battery");
     }
 }

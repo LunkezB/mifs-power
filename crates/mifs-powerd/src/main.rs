@@ -14,6 +14,7 @@ use mifs_powerd::events::{
     parse_keycode, spawn_evdev_watchers, spawn_logind_resume_watcher,
     spawn_profile_pollpri_watcher, spawn_udev_power_supply_watcher, DaemonEvent,
 };
+use mifs_powerd::ppd;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::{mpsc, Mutex};
 use tracing::{debug, error, info, warn};
@@ -94,7 +95,7 @@ async fn run(args: Args) -> mifs_common::Result<()> {
     );
 
     let shared: SharedController = Arc::new(Mutex::new(controller));
-    let iface = DaemonInterface::new(Arc::clone(&shared));
+    let iface = DaemonInterface::new(Arc::clone(&shared), args.sysfs_root.clone());
 
     let connection = Builder::system()?
         .name(DBUS_SERVICE)?
@@ -106,6 +107,16 @@ async fn run(args: Args) -> mifs_common::Result<()> {
         path = DBUS_PATH,
         "D-Bus service registered"
     );
+
+    // Synchronize tuned-ppd / KDE Power & Battery slider with current hardware profile on startup.
+    ppd::maybe_sync_ppd(
+        &connection,
+        &shared,
+        &args.sysfs_root,
+        &initial.status.profile,
+        initial.status.ac_online,
+    )
+    .await;
 
     let (tx, mut rx) = mpsc::channel::<DaemonEvent>(64);
 
@@ -165,10 +176,10 @@ async fn run(args: Args) -> mifs_common::Result<()> {
                     DaemonEvent::ProfilePollPri => {
                         let skip = {
                             let ctrl = shared.lock().await;
-                            ctrl.is_recent_self_profile_write(Duration::from_millis(500))
+                            ctrl.is_recent_self_profile_write(Duration::from_millis(1500))
                         };
                         if skip {
-                            debug!("ignoring POLLPRI caused by our own profile write");
+                            debug!("ignoring POLLPRI caused by our own profile write or PPD sync");
                             continue;
                         }
                         (SyncReason::ProfilePollPri, debounce)
@@ -196,6 +207,21 @@ async fn run(args: Args) -> mifs_common::Result<()> {
                         Ok(outcome) => {
                             if outcome.should_emit_signal {
                                 emit_status_signals(iface_ref.signal_emitter(), &outcome.status).await;
+                                if matches!(
+                                    reason,
+                                    SyncReason::FnKKey
+                                        | SyncReason::Resume
+                                        | SyncReason::PowerSupplyChanged
+                                ) {
+                                    ppd::maybe_sync_ppd(
+                                        &connection,
+                                        &shared,
+                                        &args.sysfs_root,
+                                        &outcome.status.profile,
+                                        outcome.status.ac_online,
+                                    )
+                                    .await;
+                                }
                             }
                         }
                         Err(err) => {

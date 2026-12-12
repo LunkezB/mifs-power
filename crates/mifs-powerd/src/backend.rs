@@ -32,6 +32,45 @@ pub trait ThermalBackend: Send + Sync {
     fn read_cpu_temp_mc(&self) -> Option<i32>;
 }
 
+/// Best-effort CPU turbo boost, governor, and HWP EPP synchronization with the active hardware
+/// profile and AC/Battery state. Always ensures `intel_pstate/no_turbo = 0` so a stale power-saver
+/// state from another daemon never leaves Turbo Boost disabled.
+pub fn apply_cpu_epp_tuning(sysfs_root: &Path, profile: Profile, ac_online: bool) {
+    let no_turbo_path = sysfs_root.join("devices/system/cpu/intel_pstate/no_turbo");
+    if no_turbo_path.exists() {
+        let _ = fs::write(&no_turbo_path, "0\n");
+    }
+
+    let target_epp = match (profile, ac_online) {
+        (Profile::LowPower, _) => "power\n",
+        (Profile::Balanced | Profile::BalancedPerformance, true) => "balance_performance\n",
+        (Profile::Balanced | Profile::BalancedPerformance, false) => "balance_power\n",
+        (Profile::Performance, true) => "performance\n",
+        (Profile::Performance, false) => "balance_performance\n",
+    };
+
+    let cpufreq_dir = sysfs_root.join("devices/system/cpu/cpufreq");
+    if let Ok(entries) = fs::read_dir(&cpufreq_dir) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            // On intel_pstate active mode, `scaling_governor = performance` locks EPP and returns
+            // EBUSY if we try to write non-performance EPP; switch governor to `powersave` first.
+            let gov_path = dir.join("scaling_governor");
+            if gov_path.exists() {
+                if let Ok(gov) = fs::read_to_string(&gov_path) {
+                    if gov.trim() == "performance" && target_epp != "performance\n" {
+                        let _ = fs::write(&gov_path, "powersave\n");
+                    }
+                }
+            }
+            let epp_path = dir.join("energy_performance_preference");
+            if epp_path.exists() {
+                let _ = fs::write(&epp_path, target_epp);
+            }
+        }
+    }
+}
+
 /// Reads `(product_name, board_name)` from `<sysfs_root>/class/dmi/id/`.
 pub fn read_dmi_ids(sysfs_root: &Path) -> (String, String) {
     let dmi_dir = sysfs_root.join("class/dmi/id");
@@ -527,5 +566,31 @@ mod tests {
         ));
         let eperm = std::io::Error::from_raw_os_error(libc::EACCES);
         assert!(matches!(map_fan_boost_write_err(eperm), MifsError::Io(_)));
+    }
+
+    #[test]
+    fn cpu_epp_tuning_handles_all_profiles_and_governor_transition() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let no_turbo = root.join("devices/system/cpu/intel_pstate/no_turbo");
+        let gov0 = root.join("devices/system/cpu/cpufreq/policy0/scaling_governor");
+        let epp0 = root.join("devices/system/cpu/cpufreq/policy0/energy_performance_preference");
+        write_file(&no_turbo, "1\n");
+        write_file(&gov0, "performance\n");
+        write_file(&epp0, "power\n");
+
+        apply_cpu_epp_tuning(root, Profile::Performance, true);
+        assert_eq!(fs::read_to_string(&no_turbo).unwrap(), "0\n");
+        assert_eq!(fs::read_to_string(&epp0).unwrap(), "performance\n");
+
+        apply_cpu_epp_tuning(root, Profile::BalancedPerformance, true);
+        assert_eq!(fs::read_to_string(&gov0).unwrap(), "powersave\n");
+        assert_eq!(fs::read_to_string(&epp0).unwrap(), "balance_performance\n");
+
+        apply_cpu_epp_tuning(root, Profile::BalancedPerformance, false);
+        assert_eq!(fs::read_to_string(&epp0).unwrap(), "balance_power\n");
+
+        apply_cpu_epp_tuning(root, Profile::LowPower, true);
+        assert_eq!(fs::read_to_string(&epp0).unwrap(), "power\n");
     }
 }

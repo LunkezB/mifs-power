@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +17,7 @@ use crate::backend::{
 };
 use crate::controller::{PowerController, SyncReason};
 use crate::polkit;
+use crate::ppd;
 
 pub type SharedController = Arc<
     Mutex<
@@ -30,11 +32,15 @@ pub type SharedController = Arc<
 
 pub struct DaemonInterface {
     controller: SharedController,
+    sysfs_root: PathBuf,
 }
 
 impl DaemonInterface {
-    pub fn new(controller: SharedController) -> Self {
-        Self { controller }
+    pub fn new(controller: SharedController, sysfs_root: PathBuf) -> Self {
+        Self {
+            controller,
+            sysfs_root,
+        }
     }
 
     fn to_fdo_error(err: mifs_common::MifsError) -> fdo::Error {
@@ -94,6 +100,14 @@ impl DaemonInterface {
         };
 
         emit_status_signals(&emitter, &outcome.status).await;
+        ppd::maybe_sync_ppd(
+            conn,
+            &self.controller,
+            &self.sysfs_root,
+            &outcome.status.profile,
+            outcome.status.ac_online,
+        )
+        .await;
         Ok(outcome.status)
     }
 
@@ -123,6 +137,14 @@ impl DaemonInterface {
         };
 
         emit_status_signals(&emitter, &outcome.status).await;
+        ppd::maybe_sync_ppd(
+            conn,
+            &self.controller,
+            &self.sysfs_root,
+            &outcome.status.profile,
+            outcome.status.ac_online,
+        )
+        .await;
         Ok(outcome.status)
     }
 

@@ -4,7 +4,7 @@ Release:        1%{?dist}
 Summary:        Power, Intel RAPL MSR, OSD, and tray manager for bitland-mifs-wmi laptops
 
 License:        MIT OR Apache-2.0
-URL:            https://github.com/vitaliy/mifs-power
+URL:            https://github.com/LunkezB/mifs-power
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  cargo

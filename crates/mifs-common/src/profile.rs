@@ -33,6 +33,15 @@ impl Profile {
         }
     }
 
+    /// Corresponding `org.freedesktop.UPower.PowerProfiles` (`tuned-ppd` / PPD) profile name.
+    pub const fn as_ppd_str(self) -> &'static str {
+        match self {
+            Profile::LowPower => "power-saver",
+            Profile::Balanced | Profile::BalancedPerformance => "balanced",
+            Profile::Performance => "performance",
+        }
+    }
+
     /// Clean English label for CLI and OSD display.
     pub const fn display_name(self) -> &'static str {
         match self {
@@ -137,6 +146,14 @@ mod tests {
             Profile::BalancedPerformance
         );
         assert!(Profile::from_str("turbo-invalid").is_err());
+    }
+
+    #[test]
+    fn profile_ppd_mapping() {
+        assert_eq!(Profile::LowPower.as_ppd_str(), "power-saver");
+        assert_eq!(Profile::Balanced.as_ppd_str(), "balanced");
+        assert_eq!(Profile::BalancedPerformance.as_ppd_str(), "balanced");
+        assert_eq!(Profile::Performance.as_ppd_str(), "performance");
     }
 
     #[test]
