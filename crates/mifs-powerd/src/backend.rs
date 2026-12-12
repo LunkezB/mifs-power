@@ -43,10 +43,10 @@ pub fn apply_cpu_epp_tuning(sysfs_root: &Path, profile: Profile, ac_online: bool
 
     let target_epp = match (profile, ac_online) {
         (Profile::LowPower, _) => "power\n",
-        (Profile::Balanced | Profile::BalancedPerformance, true) => "balance_performance\n",
+        (Profile::Balanced | Profile::BalancedPerformance, true)
+        | (Profile::Performance, false) => "balance_performance\n",
         (Profile::Balanced | Profile::BalancedPerformance, false) => "balance_power\n",
         (Profile::Performance, true) => "performance\n",
-        (Profile::Performance, false) => "balance_performance\n",
     };
 
     let cpufreq_dir = sysfs_root.join("devices/system/cpu/cpufreq");
@@ -75,11 +75,9 @@ pub fn apply_cpu_epp_tuning(sysfs_root: &Path, profile: Profile, ac_online: bool
 pub fn read_dmi_ids(sysfs_root: &Path) -> (String, String) {
     let dmi_dir = sysfs_root.join("class/dmi/id");
     let product = fs::read_to_string(dmi_dir.join("product_name"))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
+        .map_or_else(|_| String::new(), |s| s.trim().to_string());
     let board = fs::read_to_string(dmi_dir.join("board_name"))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
+        .map_or_else(|_| String::new(), |s| s.trim().to_string());
     (product, board)
 }
 
@@ -277,7 +275,13 @@ impl SysfsRaplBackend {
                 path.display()
             ))
         })?;
-        Ok(((uw.saturating_add(500_000)) / 1_000_000) as u32)
+        let watts = uw.saturating_add(500_000) / 1_000_000;
+        u32::try_from(watts).map_err(|_| {
+            MifsError::Config(format!(
+                "power value {watts} W in {} exceeds u32 range",
+                path.display()
+            ))
+        })
     }
 }
 
@@ -313,9 +317,8 @@ impl SysfsPowerSupplyBackend {
 
 impl PowerSupplyBackend for SysfsPowerSupplyBackend {
     fn is_ac_online(&self) -> Result<bool> {
-        let entries = match fs::read_dir(&self.power_supply_dir) {
-            Ok(e) => e,
-            Err(_) => return Ok(true),
+        let Ok(entries) = fs::read_dir(&self.power_supply_dir) else {
+            return Ok(true);
         };
 
         let mut saw_mains = false;

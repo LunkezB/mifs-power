@@ -59,8 +59,35 @@ impl DaemonInterface {
     fn extract_sender<'a>(header: &'a Header<'a>) -> std::result::Result<&'a str, fdo::Error> {
         header
             .sender()
-            .map(|s| s.as_str())
+            .map(zbus::names::UniqueName::as_str)
             .ok_or_else(|| fdo::Error::AccessDenied("missing D-Bus message sender".to_string()))
+    }
+
+    async fn finish_profile_change(
+        &self,
+        settle_ms: u64,
+        conn: &Connection,
+        emitter: &SignalEmitter<'_>,
+    ) -> fdo::Result<DaemonStatus> {
+        // Allow EC to settle MMIO PL1 before reading back and syncing MSR.
+        tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+
+        let outcome = {
+            let mut ctrl = self.controller.lock().await;
+            ctrl.sync(SyncReason::DbusRequest)
+                .map_err(Self::to_fdo_error)?
+        };
+
+        emit_status_signals(emitter, &outcome.status).await;
+        ppd::maybe_sync_ppd(
+            conn,
+            &self.controller,
+            &self.sysfs_root,
+            &outcome.status.profile,
+            outcome.status.ac_online,
+        )
+        .await;
+        Ok(outcome.status)
     }
 }
 
@@ -90,25 +117,7 @@ impl DaemonInterface {
             ctrl.config().general.debounce_ms
         };
 
-        // Allow EC to settle MMIO PL1 before reading back and syncing MSR.
-        tokio::time::sleep(Duration::from_millis(settle_ms)).await;
-
-        let outcome = {
-            let mut ctrl = self.controller.lock().await;
-            ctrl.sync(SyncReason::DbusRequest)
-                .map_err(Self::to_fdo_error)?
-        };
-
-        emit_status_signals(&emitter, &outcome.status).await;
-        ppd::maybe_sync_ppd(
-            conn,
-            &self.controller,
-            &self.sysfs_root,
-            &outcome.status.profile,
-            outcome.status.ac_online,
-        )
-        .await;
-        Ok(outcome.status)
+        self.finish_profile_change(settle_ms, conn, &emitter).await
     }
 
     async fn cycle_profile(
@@ -128,24 +137,7 @@ impl DaemonInterface {
             ctrl.config().general.debounce_ms
         };
 
-        tokio::time::sleep(Duration::from_millis(settle_ms)).await;
-
-        let outcome = {
-            let mut ctrl = self.controller.lock().await;
-            ctrl.sync(SyncReason::DbusRequest)
-                .map_err(Self::to_fdo_error)?
-        };
-
-        emit_status_signals(&emitter, &outcome.status).await;
-        ppd::maybe_sync_ppd(
-            conn,
-            &self.controller,
-            &self.sysfs_root,
-            &outcome.status.profile,
-            outcome.status.ac_online,
-        )
-        .await;
-        Ok(outcome.status)
+        self.finish_profile_change(settle_ms, conn, &emitter).await
     }
 
     /// Sets manual MSR power cap in watts (`0` restores automatic policy mode).

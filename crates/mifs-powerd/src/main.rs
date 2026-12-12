@@ -206,22 +206,24 @@ async fn run(args: Args) -> mifs_common::Result<()> {
                     match result {
                         Ok(outcome) => {
                             if outcome.should_emit_signal {
-                                emit_status_signals(iface_ref.signal_emitter(), &outcome.status).await;
-                                if matches!(
-                                    reason,
-                                    SyncReason::FnKKey
-                                        | SyncReason::Resume
-                                        | SyncReason::PowerSupplyChanged
-                                ) {
-                                    ppd::maybe_sync_ppd(
-                                        &connection,
-                                        &shared,
-                                        &args.sysfs_root,
-                                        &outcome.status.profile,
-                                        outcome.status.ac_online,
-                                    )
+                                emit_status_signals(iface_ref.signal_emitter(), &outcome.status)
                                     .await;
-                                }
+                            }
+                            let should_sync_tuning = reason == SyncReason::Resume
+                                || (outcome.should_emit_signal
+                                    && matches!(
+                                        reason,
+                                        SyncReason::FnKKey | SyncReason::PowerSupplyChanged
+                                    ));
+                            if should_sync_tuning {
+                                ppd::maybe_sync_ppd(
+                                    &connection,
+                                    &shared,
+                                    &args.sysfs_root,
+                                    &outcome.status.profile,
+                                    outcome.status.ac_online,
+                                )
+                                .await;
                             }
                         }
                         Err(err) => {

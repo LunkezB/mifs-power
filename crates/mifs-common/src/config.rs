@@ -55,17 +55,15 @@ impl<'de> Deserialize<'de> for LimitRule {
             }
 
             fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
-                if v < 0 || v > u32::MAX as i64 {
-                    return Err(E::custom(format!("power limit {v} W is out of range")));
-                }
-                Ok(LimitRule::CapWatts(v as u32))
+                let watts = u32::try_from(v)
+                    .map_err(|_| E::custom(format!("power limit {v} W is out of range")))?;
+                Ok(LimitRule::CapWatts(watts))
             }
 
             fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
-                if v > u32::MAX as u64 {
-                    return Err(E::custom(format!("power limit {v} W is out of range")));
-                }
-                Ok(LimitRule::CapWatts(v as u32))
+                let watts = u32::try_from(v)
+                    .map_err(|_| E::custom(format!("power limit {v} W is out of range")))?;
+                Ok(LimitRule::CapWatts(watts))
             }
         }
 
@@ -76,11 +74,11 @@ impl<'de> Deserialize<'de> for LimitRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GeneralConfig {
     /// Ceiling in watts used to unclamp MSR in `follow_mmio` mode.
-    /// Defaults to 70 W (matches cold MMIO ceiling observed on Redmi Book Pro 16 2024).
+    /// Defaults to 75 W (matches cold MMIO ceiling observed on Redmi Book Pro 16 2024).
     pub unclamp_ceiling_w: u32,
     /// Debounce window (ms) after Fn+K / udev / POLLPRI events to let EC settle MMIO PL1.
     pub debounce_ms: u64,
-    /// Linux input keycode name emitted by Fn+K after udev hwdb remapping.
+    /// Linux input keycode name emitted by Fn+K (e.g. `KEY_PERFORMANCE` via `redmi_wmi`).
     pub fn_k_keycode: String,
     /// Also watch `platform-profile-0/profile` via POLLPRI as a complementary trigger.
     pub enable_pollpri: bool,
@@ -88,9 +86,9 @@ pub struct GeneralConfig {
     /// with the active hardware profile and AC/Battery state (distro-agnostic, zero PPD conflicts).
     pub sync_cpu_epp: bool,
     /// Optional: synchronize `org.freedesktop.UPower.PowerProfiles` (`tuned-ppd` / PPD) on Fn+K.
-    /// Disabled by default because stock TuneD rolls back `platform_profile` to `low-power`/`balanced`
+    /// Disabled by default because stock `TuneD` rolls back `platform_profile` to `low-power`/`balanced`
     /// on profile transitions, clobbering `performance` (and freezing Fn+K on TM2309) unless the
-    /// optional TuneD override (`contrib/fedora-tuned/`) or DKMS kernel fix is installed.
+    /// optional `TuneD` override (`contrib/fedora-tuned/`) or DKMS kernel fix is installed.
     pub sync_power_profiles_daemon: bool,
     /// Platform profiles blocked from programmatic selection (e.g. `["balanced"]` on TM2309,
     /// where writing WMI `0x00` freezes hardware `Fn + K`). Filtered from `available_profiles`
@@ -400,12 +398,12 @@ impl Config {
                 }
                 if !self.explicit_general.fn_k_keycode {
                     if let Some(ref kc) = quirk.fn_k_keycode {
-                        resolved.general.fn_k_keycode = kc.clone();
+                        resolved.general.fn_k_keycode.clone_from(kc);
                     }
                 }
                 if !self.explicit_general.blocked_profiles {
                     if let Some(ref blocked) = quirk.blocked_profiles {
-                        resolved.general.blocked_profiles = blocked.clone();
+                        resolved.general.blocked_profiles.clone_from(blocked);
                     }
                 }
             }

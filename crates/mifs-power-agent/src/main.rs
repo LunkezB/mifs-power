@@ -31,7 +31,7 @@ struct Args {
     #[arg(short, long)]
     config: Option<PathBuf>,
 
-    /// Disable the StatusNotifierItem system tray icon regardless of agent.toml.
+    /// Disable the `StatusNotifierItem` system tray icon regardless of `agent.toml`.
     #[arg(long)]
     no_tray: bool,
 
@@ -45,7 +45,7 @@ struct Args {
 struct AgentConfig {
     /// Enable on-screen display popups when power profile or limit changes.
     osd_enabled: bool,
-    /// Enable StatusNotifierItem system tray icon (KDE Plasma / Wayland tray).
+    /// Enable `StatusNotifierItem` system tray icon (KDE Plasma / Wayland tray).
     tray_enabled: bool,
     /// Notification timeout in ms when using org.freedesktop.Notifications fallback.
     fallback_timeout_ms: i32,
@@ -358,7 +358,7 @@ async fn handle_tray_action(
             warn!(error = %err, "tray action failed");
             // Revert optimistic radio/checkbox selection so KDE Plasma dbusmenu clears stale checkmarks.
             if let Some(handle) = tray_handle {
-                let _ = handle.update(|t| t.clear_pending()).await;
+                let _ = handle.update(MifsTray::clear_pending).await;
             }
             if osd_enabled {
                 let msg = match &err {

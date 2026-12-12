@@ -117,7 +117,7 @@ pub fn spawn_udev_power_supply_watcher(tx: mpsc::Sender<DaemonEvent>) {
         .spawn(move || {
             let socket = match udev::MonitorBuilder::new()
                 .and_then(|b| b.match_subsystem("power_supply"))
-                .and_then(|b| b.listen())
+                .and_then(udev::MonitorBuilder::listen)
             {
                 Ok(s) => s,
                 Err(err) => {
@@ -135,7 +135,9 @@ pub fn spawn_udev_power_supply_watcher(tx: mpsc::Sender<DaemonEvent>) {
 
             loop {
                 pfd.revents = 0;
-                let rc = unsafe { libc::poll(&mut pfd, 1, -1) };
+                // SAFETY: `pfd` is a valid, stack-allocated `libc::pollfd` whose `fd` is owned
+                // by `socket` for the full duration of this loop, and `nfds = 1` matches it.
+                let rc = unsafe { libc::poll(&raw mut pfd, 1, -1) };
                 if rc < 0 {
                     let err = std::io::Error::last_os_error();
                     if err.kind() == std::io::ErrorKind::Interrupted {
@@ -250,7 +252,9 @@ pub fn spawn_profile_pollpri_watcher(profile_path: PathBuf, tx: mpsc::Sender<Dae
 
             loop {
                 pfd.revents = 0;
-                let rc = unsafe { libc::poll(&mut pfd, 1, -1) };
+                // SAFETY: `pfd` is a valid, stack-allocated `libc::pollfd` whose `fd` is owned
+                // by `file` for the full duration of this loop, and `nfds = 1` matches it.
+                let rc = unsafe { libc::poll(&raw mut pfd, 1, -1) };
                 if rc < 0 {
                     let err = std::io::Error::last_os_error();
                     if err.kind() == std::io::ErrorKind::Interrupted {

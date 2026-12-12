@@ -10,3 +10,6 @@ clap.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 zbus.workspace = true
+
+[lints]
+workspace = true

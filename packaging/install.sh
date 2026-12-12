@@ -58,16 +58,17 @@ echo "==> Updating udev hwdb and triggering input devices..."
 systemd-hwdb update
 udevadm trigger /dev/input/event* || true
 
-echo "==> Reloading D-Bus and enabling mifs-powerd.service..."
+echo "==> Reloading D-Bus and enabling/restarting mifs-powerd.service..."
 systemctl reload dbus.service 2>/dev/null || systemctl reload dbus-broker.service 2>/dev/null || true
 systemctl daemon-reload
-systemctl enable --now mifs-powerd.service
+systemctl enable mifs-powerd.service
+systemctl restart mifs-powerd.service
 
 if [[ -n "${SUDO_USER:-}" ]]; then
     TARGET_UID="$(id -u "${SUDO_USER}")"
     RUNTIME_DIR="/run/user/${TARGET_UID}"
     if [[ -S "${RUNTIME_DIR}/bus" ]]; then
-        echo "==> Enabling user mifs-power-agent.service for ${SUDO_USER}..."
+        echo "==> Enabling/restarting user mifs-power-agent.service for ${SUDO_USER}..."
         runuser -u "${SUDO_USER}" -- env \
             XDG_RUNTIME_DIR="${RUNTIME_DIR}" \
             DBUS_SESSION_BUS_ADDRESS="unix:path=${RUNTIME_DIR}/bus" \
@@ -75,7 +76,11 @@ if [[ -n "${SUDO_USER:-}" ]]; then
         runuser -u "${SUDO_USER}" -- env \
             XDG_RUNTIME_DIR="${RUNTIME_DIR}" \
             DBUS_SESSION_BUS_ADDRESS="unix:path=${RUNTIME_DIR}/bus" \
-            systemctl --user enable --now mifs-power-agent.service
+            systemctl --user enable mifs-power-agent.service
+        runuser -u "${SUDO_USER}" -- env \
+            XDG_RUNTIME_DIR="${RUNTIME_DIR}" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=${RUNTIME_DIR}/bus" \
+            systemctl --user restart mifs-power-agent.service
     else
         echo "==> Note: run as your user session to enable OSD/tray agent:"
         echo "    systemctl --user daemon-reload && systemctl --user enable --now mifs-power-agent.service"

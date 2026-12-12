@@ -16,7 +16,7 @@ Effective PL1 = min(MSR PL1, MMIO PL1)
 
 On `bitland-mifs-wmi` laptops like the **Xiaomi Redmi Book Pro 16 2024**:
 1. Pressing **`Fn + K`** switches the EC thermal profile and updates `intel-rapl-mmio:0` PL1
-   (`25 W` in `low-power`, `49 W` in `balanced-performance`, `55–70 W` in `performance`), **but**
+   (`25 W` in `low-power`, `49 W` in `balanced-performance`, `55–75 W` in `performance`), **but**
    `intel-rapl:0` (MSR PL1) remains stuck at its default **`28 W`** (`constraint_0_max_power_uw = 28000000`)
    and resets on reboot — silently throttling the CPU to 28 W even in `performance` mode!
 2. Pressing **`Fn + K`** emits `KEY_PERFORMANCE` (`0x2bd`) via `Redmibook WMI keys`, which desktop
@@ -33,7 +33,7 @@ On `bitland-mifs-wmi` laptops like the **Xiaomi Redmi Book Pro 16 2024**:
 | Configuration | MSR PL1 | MMIO PL1 | Effective PL1 | P-Core Clocks | Throughput | Gain |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | Stock Linux (clamped) | 28 W | 55–63 W | **28 W** | 2.3–2.4 GHz | ~2,330 / s | baseline |
-| With `mifs-power` (`follow_mmio`) | 63–70 W | 55–63 W | **55–63 W** | 3.3–3.73 GHz | **~3,565 / s** | **+53%** |
+| With `mifs-power` (`follow_mmio`) | 63 W *(75 W default ceiling)* | 55–63 W | **55–63 W** | 3.3–3.73 GHz | **~3,565 / s** | **+53%** |
 
 #### 50-Second `thermald` / DPTF Interaction Verification (`MSR = 63 W`, `performance`)
 
@@ -72,10 +72,12 @@ to preserve deep C10 states on battery):
 * **`mifs-power-agent`** (unprivileged `systemd --user` service):
   * Subscribes to `StateChanged` signals over System D-Bus.
   * Displays native **KDE Plasma Wayland OSD** (`org.kde.plasmashell` `/org/kde/osdService`
-    `showText`) with automatic fallback to `org.freedesktop.Notifications` reusing `replaces_id`.
+    `showText`) with automatic fallback to `org.freedesktop.Notifications` reusing `replaces_id`
+    (shows clean `{Profile} • Auto` on AC `follow_mmio` while EC ramps MMIO, and exact watts
+    such as `{Profile} • 35 W • Battery` or `{Profile} • 45 W • Cap` whenever a cap is active).
   * Provides an optional pure-D-Bus **StatusNotifierItem system tray** (`ksni`, no GTK/Qt) with
-    profile selector, MSR PL1 limit presets, `Fan Boost` toggle, live PL1 wattage, and CPU
-    temperature.
+    profile selector, MSR PL1 limit presets (`Auto`, `20–75 W`, plus any active custom cap),
+    `Fan Boost` toggle, live PL1 wattage, and CPU temperature.
 * **`mifs-powerctl`** (CLI client):
   * `status [--json]`, `profile <low-power|balanced|balanced-performance|performance|next>`,
     `limit <10..80|auto>`, `fan-boost <on|off>`, and `doctor`.
@@ -161,7 +163,10 @@ performance = 35
 ```
 
 Explicit values under `[general]` always override built-in DMI model quirks. Partial `[ac]` and
-`[battery]` sections inherit defaults for unspecified profiles.
+`[battery]` sections inherit defaults for unspecified profiles. On **Xiaomi Redmi Book Pro 16 2024
+(`TM2309`)**, the built-in `[[quirks]]` entry also sets `blocked_profiles = ["balanced"]` to
+prevent writing WMI `0x00` (which freezes hardware `Fn + K` on that EC; override with
+`blocked_profiles = []` under `[general]` if ever needed).
 
 ### User Agent (`~/.config/mifs-power/agent.toml`)
 
@@ -181,7 +186,7 @@ with `mifs-power-agent --test-osd`.
 ```bash
 mifs-powerctl status
 mifs-powerctl status --json
-mifs-powerctl profile balanced
+mifs-powerctl profile low-power
 mifs-powerctl profile next
 mifs-powerctl limit 45        # Cap MSR PL1 to 45 W (valid: 10..=80 W)
 mifs-powerctl limit auto      # Restore AC/Battery policy
@@ -199,9 +204,10 @@ mifs-powerctl doctor          # Full sysfs, WMI, hwdb, Secure Boot, thermald & D
 * **`thermald`:** Full cooperation. `mifs-powerd` never polls or overwrites `intel-rapl-mmio:0` and
   never fights thermal throttling.
 * **Direct CPU Turbo & HWP EPP (`sync_cpu_epp = true`):** `mifs-powerd` directly keeps
-  `intel_pstate/no_turbo = 0` and updates `energy_performance_preference` (`power` /
-  `balance_performance` / `balance_power` / `performance`) across all profiles — distro-agnostic
-  and immune to stale `powersave` (`no_turbo=1`) states.
+  `intel_pstate/no_turbo = 0` and updates `energy_performance_preference` (`low-power` → `power`;
+  `balanced` / `balanced-performance` → `balance_performance` on AC, `balance_power` on Battery;
+  `performance` → `performance` on AC, `balance_performance` on Battery) — distro-agnostic and
+  immune to stale `powersave` (`no_turbo=1`) states.
 * **Optional `tuned-ppd` / KDE Power & Battery slider sync (`sync_power_profiles_daemon`):**
   Disabled by default because stock Fedora `tuned` writes `low-power`/`balanced` to
   `/sys/firmware/acpi/platform_profile` during profile transitions (which on stock USB-C kernels

@@ -22,9 +22,10 @@ const PPD_ENDPOINTS: [(&str, &str, &str); 2] = [
     ),
 ];
 
-/// Applies direct CPU turbo/EPP tuning (if `sync_cpu_epp = true`) and optionally synchronizes
-/// `org.freedesktop.UPower.PowerProfiles` (`tuned-ppd` / `power-profiles-daemon`) when
-/// `sync_power_profiles_daemon = true`.
+/// Optionally synchronizes `org.freedesktop.UPower.PowerProfiles` (`tuned-ppd` /
+/// `power-profiles-daemon`) when `sync_power_profiles_daemon = true`, and then applies direct CPU
+/// turbo/EPP tuning (if `sync_cpu_epp = true`) so `intel_pstate/no_turbo = 0` and the configured
+/// HWP EPP always win even if an external PPD profile (such as `TuneD` `powersave`) toggled them.
 ///
 /// Marks the controller's self-write timestamp before and after the D-Bus `Set` call so that
 /// external `platform_profile` writebacks do not cause a `POLLPRI` loop or duplicate OSD.
@@ -45,14 +46,16 @@ pub async fn maybe_sync_ppd(
         return;
     };
 
+    if sync_ppd {
+        sync_ppd_daemon(connection, controller, profile).await;
+    }
+
     if sync_epp {
         apply_cpu_epp_tuning(sysfs_root, profile, ac_online);
     }
+}
 
-    if !sync_ppd {
-        return;
-    }
-
+async fn sync_ppd_daemon(connection: &Connection, controller: &SharedController, profile: Profile) {
     let target = profile.as_ppd_str();
 
     for (dest, path, iface) in PPD_ENDPOINTS {

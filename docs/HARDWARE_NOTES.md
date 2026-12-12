@@ -80,8 +80,9 @@
     - `mifs-powerd` must cleanly report `-EOPNOTSUPP` when `SetProfile("performance" | "balanced-performance")` is rejected by `bitland-mifs-wmi` (suggesting `Fn + K` as the hardware switch on kernel 7.3.8, while still allowing full MSR PL1 control via `mifs-powerctl limit <W>`!).
     - `mifs-powerctl doctor` should explicitly detect and explain this upstream `bitland-mifs-wmi` USB-C `WMI_SYSTEM_AC_CIRCULARHOLE` quirk!
 
-### Pending user-assisted hardware verification
-1. **`fan_boost` (`1`/`0`) write test** on TM2309 (optional before Phase 2; code handles it cleanly either way).
+### Verified in Phase 2/3 live testing
+1. **`fan_boost` (`1`/`0`) write test on TM2309:** Verified working — writing `1\n` / `0\n` to `device/fan_boost` toggles full-speed fans immediately (write-only sysfs attribute, tracked in `mifs-powerd`).
+2. **Cold AC MMIO ceiling:** Observed `intel-rapl-mmio:0` reaching **`75 W`** cold in `performance` on USB-C AC, hence `DEFAULT_UNCLAMP_CEILING_WATTS = 75`.
 
 ---
 

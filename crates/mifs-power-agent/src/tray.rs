@@ -71,14 +71,14 @@ impl MifsTray {
         let Some(ref st) = self.status else {
             return "mifs-powerd disconnected".to_string();
         };
-        let prof = Profile::from_str(&st.profile)
-            .map(Profile::display_name)
-            .unwrap_or(&st.profile);
+        let prof = match Profile::from_str(&st.profile) {
+            Ok(profile) => profile.display_name(),
+            Err(_) => st.profile.as_str(),
+        };
         let power = if st.ac_online { "AC" } else { "Battery" };
         let temp = st
             .cpu_temp_celsius()
-            .map(|c| format!(" • {c:.0} °C"))
-            .unwrap_or_default();
+            .map_or_else(String::new, |c| format!(" • {c:.0} °C"));
         format!("{prof} • {} W • {power}{temp}", st.effective_pl1_watts)
     }
 
@@ -154,12 +154,9 @@ impl Tray for MifsTray {
             })
             .collect();
 
-        let current_cap = self.pending_cap.unwrap_or_else(|| {
-            self.status
-                .as_ref()
-                .map(|s| s.manual_limit_watts)
-                .unwrap_or(0)
-        });
+        let current_cap = self
+            .pending_cap
+            .unwrap_or_else(|| self.status.as_ref().map_or(0, |s| s.manual_limit_watts));
         let presets = limit_presets_with_current(current_cap);
         let selected_cap_idx = presets.iter().position(|&w| w == current_cap).unwrap_or(0);
 
@@ -326,5 +323,44 @@ mod tests {
             limit_presets_with_current(0).len(),
             LIMIT_PRESETS_WATTS.len()
         );
+    }
+
+    #[test]
+    fn pending_selection_reverts_cleanly_on_error() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut tray = MifsTray::new(
+            Some(DaemonStatus {
+                profile: "low-power".into(),
+                available_profiles: vec![
+                    "low-power".into(),
+                    "balanced-performance".into(),
+                    "performance".into(),
+                ],
+                mmio_pl1_watts: 45,
+                msr_pl1_watts: 20,
+                effective_pl1_watts: 20,
+                ac_online: false,
+                manual_limit_watts: 0,
+                fan_boost: FAN_BOOST_UNKNOWN,
+                cpu_temp_mc: 54_000,
+                driver_name: "bitland-mifs-wmi".into(),
+            }),
+            tx,
+        );
+
+        // Simulate optimistic clicks before async D-Bus rejection
+        tray.pending_profile = Some(Profile::Performance);
+        tray.pending_cap = Some(45);
+        tray.pending_fan_boost = Some(true);
+
+        assert_eq!(tray.pending_profile, Some(Profile::Performance));
+        assert_eq!(tray.pending_cap, Some(45));
+        assert_eq!(tray.pending_fan_boost, Some(true));
+
+        // On D-Bus error, clear_pending restores authoritative daemon state
+        tray.clear_pending();
+        assert_eq!(tray.pending_profile, None);
+        assert_eq!(tray.pending_cap, None);
+        assert_eq!(tray.pending_fan_boost, None);
     }
 }

@@ -175,9 +175,10 @@ fn print_status(status: &DaemonStatus, json: bool) -> Result<(), String> {
         return Ok(());
     }
 
-    let profile_label = Profile::from_str(&status.profile)
-        .map(|p| format!("{} ({})", p.display_name(), p.as_sysfs_str()))
-        .unwrap_or_else(|_| status.profile.clone());
+    let profile_label = Profile::from_str(&status.profile).map_or_else(
+        |_| status.profile.clone(),
+        |p| format!("{} ({})", p.display_name(), p.as_sysfs_str()),
+    );
 
     let power_source = if status.ac_online { "AC" } else { "Battery" };
     let limit_mode = if status.manual_limit_watts > 0 {
@@ -267,6 +268,17 @@ async fn run_doctor() {
         }
     }
 
+    // 4b. Intel P-State Turbo Boost check
+    if let Some(no_turbo) = read_trim("/sys/devices/system/cpu/intel_pstate/no_turbo") {
+        if no_turbo == "1" {
+            println!(
+                "[WARN] CPU Turbo Boost:  DISABLED (intel_pstate/no_turbo=1; check sync_cpu_epp or tuned powersave)"
+            );
+        } else {
+            println!("[ OK ] CPU Turbo Boost:  enabled (intel_pstate/no_turbo={no_turbo})");
+        }
+    }
+
     // 5. Config & udev hwdb
     if Path::new(DEFAULT_CONFIG_PATH).exists() {
         println!("[ OK ] Daemon config:    {DEFAULT_CONFIG_PATH} present");
@@ -302,6 +314,12 @@ async fn run_doctor() {
         let state = run_cmd("systemctl", &["is-active", svc]).unwrap_or_else(|| "unknown".into());
         println!("[INFO] {svc:<20} {state}");
     }
+    let agent_state = run_cmd(
+        "systemctl",
+        &["--user", "is-active", "mifs-power-agent.service"],
+    )
+    .unwrap_or_else(|| "unknown".into());
+    println!("[INFO] {:<20} {agent_state} (user)", "mifs-power-agent");
 
     // 7. System D-Bus daemon reachability
     match connect_proxy().await {
@@ -394,7 +412,7 @@ fn read_trim(path: impl AsRef<Path>) -> Option<String> {
 
 fn read_uw_to_w(path: &str) -> Option<u32> {
     let uw: u64 = read_trim(path)?.parse().ok()?;
-    Some(((uw.saturating_add(500_000)) / 1_000_000) as u32)
+    u32::try_from(uw.saturating_add(500_000) / 1_000_000).ok()
 }
 
 fn run_cmd(bin: &str, args: &[&str]) -> Option<String> {

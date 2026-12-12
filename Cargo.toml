@@ -1,16 +1,29 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/mifs-common",
-    "crates/mifs-powerd",
-    "crates/mifs-powerctl",
-    "crates/mifs-power-agent",
+  "crates/mifs-common",
+  "crates/mifs-powerd",
+  "crates/mifs-powerctl",
+  "crates/mifs-power-agent",
 ]
 
 [workspace.package]
 version = "1.0.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+todo = "warn"
+unimplemented = "warn"
+redundant_closure_for_method_calls = "warn"
+map_unwrap_or = "warn"
+manual_let_else = "warn"
+assigning_clones = "warn"
+match_same_arms = "warn"
+borrow_as_ptr = "warn"
+doc_markdown = "warn"
+cast_possible_truncation = "warn"
 
 [workspace.dependencies]
 mifs-common = { path = "crates/mifs-common" }
@@ -23,7 +36,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", default-features = false, features = ["rt", "net", "signal", "time", "sync", "macros"] }
+tokio = { version = "1", default-features = false, features = [
+  "rt",
+  "net",
+  "signal",
+  "time",
+  "sync",
+  "macros",
+] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

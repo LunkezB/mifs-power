@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use crate::config::{Config, LimitRule, MAX_POWER_WATTS, MIN_POWER_WATTS};
-use crate::dbus::DaemonStatus;
+use crate::dbus::{DaemonStatus, FAN_BOOST_ON};
 use crate::error::{MifsError, Result};
 use crate::profile::{PowerSource, Profile};
 
@@ -62,9 +62,10 @@ pub fn effective_limit_watts(msr_watts: u32, mmio_watts: u32) -> u32 {
 /// MMIO and EC ramps MMIO asynchronously over 1–4 s), displays `Auto` instead of a stale
 /// pre-ramp wattage from the previous profile.
 pub fn format_osd_text(status: &DaemonStatus) -> String {
-    let label = Profile::from_str(&status.profile)
-        .map(Profile::display_name)
-        .unwrap_or(&status.profile);
+    let label = match Profile::from_str(&status.profile) {
+        Ok(profile) => profile.display_name(),
+        Err(_) => status.profile.as_str(),
+    };
 
     let mut text = if status.manual_limit_watts > 0 {
         format!("{label} • {} W • Cap", status.effective_pl1_watts)
@@ -76,7 +77,7 @@ pub fn format_osd_text(status: &DaemonStatus) -> String {
         format!("{label} • Auto")
     };
 
-    if status.fan_boost == 1 {
+    if status.fan_boost == FAN_BOOST_ON {
         text.push_str(" • Fan Boost");
     }
     text
@@ -84,9 +85,7 @@ pub fn format_osd_text(status: &DaemonStatus) -> String {
 
 /// Selects the appropriate icon name for a `DaemonStatus`.
 pub fn osd_icon_for_status(status: &DaemonStatus) -> &'static str {
-    Profile::from_str(&status.profile)
-        .map(Profile::osd_icon)
-        .unwrap_or("battery-profile-balanced")
+    Profile::from_str(&status.profile).map_or("battery-profile-balanced", Profile::osd_icon)
 }
 
 #[cfg(test)]
